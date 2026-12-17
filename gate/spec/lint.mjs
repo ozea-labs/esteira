@@ -4,28 +4,28 @@
 // Without --change it checks every active change. Living specs are always checked.
 
 import { fileURLToPath } from 'node:url';
+import { loadProject } from './lib/project.mjs';
 import { activeChangeNames, fsTree, loadChange, loadLivingSpecs } from './lib/repo.mjs';
 import { parseArgs, printViolations, runCli, violation } from './lib/report.mjs';
 
-const PREFIX = /^RCV-/;
-
-function checkScenarioName(s, file, out) {
+// The scenario prefix is the project's: openspec/ozea.json, RCV without the file.
+function checkScenarioName(s, file, out, prefix) {
   if (s.id) return true;
-  if (PREFIX.test(s.name)) {
-    out.push(violation('SCN_BAD_ID', `scenario "${s.name}" must start with RCV-<CAPABILITY>-<NNN> (2-12 uppercase letters/digits, three digits)`, file, s.line));
+  if (s.name.startsWith(`${prefix}-`)) {
+    out.push(violation('SCN_BAD_ID', `scenario "${s.name}" must start with ${prefix}-<CAPABILITY>-<NNN> (2-12 uppercase letters/digits, three digits)`, file, s.line));
   } else {
-    out.push(violation('SCN_NO_ID', `scenario "${s.name}" has no RCV-<CAPABILITY>-<NNN> identifier`, file, s.line));
+    out.push(violation('SCN_NO_ID', `scenario "${s.name}" has no ${prefix}-<CAPABILITY>-<NNN> identifier`, file, s.line));
   }
   return false;
 }
 
-function lintLivingSpecs(specs, out) {
+function lintLivingSpecs(specs, out, prefix) {
   const owners = new Map(); // id -> "capability/requirement"
   for (const spec of specs) {
     for (const r of spec.parsed.requirements) {
       if (r.scenarios.length === 0) out.push(violation('REQ_NO_SCENARIO', `requirement "${r.name}" has no scenario`, spec.file, r.line));
       for (const s of r.scenarios) {
-        if (!checkScenarioName(s, spec.file, out)) continue;
+        if (!checkScenarioName(s, spec.file, out, prefix)) continue;
         const owner = `${spec.capability}/${r.name}`;
         const seen = owners.get(s.id);
         if (seen && seen.owner !== owner) {
@@ -41,7 +41,7 @@ function lintLivingSpecs(specs, out) {
   return owners;
 }
 
-function lintChange(change, livingOwners, otherActiveIds, out) {
+function lintChange(change, livingOwners, otherActiveIds, out, prefix) {
   if (!change.proposal) {
     out.push(violation('PROPOSAL_MISSING', 'proposal.md is missing', `${change.dir}/proposal.md`));
   } else if (!change.proposal.hasExamplesSection || change.proposal.examples.length === 0) {
@@ -71,7 +71,7 @@ function lintChange(change, livingOwners, otherActiveIds, out) {
           if (examples.has(ex)) covered.add(ex);
           else out.push(violation('SCN_UNKNOWN_EX', `scenario "${s.name}" cites ${ex}, which is not in proposal.md Examples`, spec.file, s.line));
         }
-        if (!checkScenarioName(s, spec.file, out)) continue;
+        if (!checkScenarioName(s, spec.file, out, prefix)) continue;
         if (ids.has(s.id)) {
           out.push(violation('SCN_DUP_ID', `${s.id} appears twice in change ${change.name}`, spec.file, s.line));
           continue;
@@ -101,7 +101,8 @@ function lintChange(change, livingOwners, otherActiveIds, out) {
 
 export function lint({ root = '.', tree = fsTree(root), changes = null } = {}) {
   const out = [];
-  const livingOwners = lintLivingSpecs(loadLivingSpecs(tree), out);
+  const prefix = loadProject(tree).scenarioPrefix;
+  const livingOwners = lintLivingSpecs(loadLivingSpecs(tree), out, prefix);
   const active = activeChangeNames(tree);
   const names = changes ?? active;
 
@@ -121,7 +122,7 @@ export function lint({ root = '.', tree = fsTree(root), changes = null } = {}) {
       out.push(violation('CHANGE_NOT_FOUND', `change ${name} not found (active or archived)`));
       continue;
     }
-    lintChange(change, livingOwners, activeIds, out);
+    lintChange(change, livingOwners, activeIds, out, prefix);
   }
   return out;
 }

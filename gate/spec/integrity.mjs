@@ -11,9 +11,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lockedFiles } from './lock.mjs';
+import { lockHasTests, lockedFiles } from './lock.mjs';
 import { runAcceptance } from './lib/phpunit.mjs';
-import { CHANGES_DIR, LOCK_FILE, acceptanceDirFor, deltaScenarios, git, gitTree, loadChange, locateChange, sha256 } from './lib/repo.mjs';
+import { CHANGES_DIR, LOCK_FILE, acceptanceSuitesFor, deltaScenarios, git, gitTree, inAcceptanceDir, loadChange, locateChange, sha256 } from './lib/repo.mjs';
 import { UsageError, parseArgs, printViolations, runCli, violation } from './lib/report.mjs';
 
 /** Archived counterpart of an active-change path, or null. */
@@ -30,9 +30,8 @@ function isArchiveMove(from, to, change) {
 }
 
 /** True when `path` is something the lock protects (active or archived location). */
-function protectedPath(path, change, extra) {
-  const acceptance = `${acceptanceDirFor(change)}/`;
-  if (path.startsWith(acceptance) || extra.has(path)) return true;
+function protectedPath(path, change, extra, suites) {
+  if (inAcceptanceDir(path, suites) || extra.has(path)) return true;
   const rel =
     archivedPath(path, change) ??
     (() => {
@@ -41,6 +40,16 @@ function protectedPath(path, change, extra) {
     })();
   if (rel === null) return false;
   return rel === 'proposal.md' || rel === LOCK_FILE || rel.startsWith('specs/');
+}
+
+/** PHPUnit suites of a change; any other runner is a usage error for the CI run. */
+export function phpunitSuites(tree, change) {
+  const suites = acceptanceSuitesFor(tree, change);
+  const other = suites.filter((s) => s.runner !== 'phpunit');
+  if (other.length) {
+    throw new Error(`the CI runs only PHPUnit acceptance suites; ${other.map((s) => `${s.name} (${s.runner})`).join(', ')} must be measured outside it (pass --no-tests)`);
+  }
+  return suites;
 }
 
 export function findLockCommit(root, base, head, change) {
@@ -57,6 +66,12 @@ export function integrity({ root = '.', base, head, change }) {
   }
 
   const atLock = gitTree(root, lockCommit);
+  let suites;
+  try {
+    suites = acceptanceSuitesFor(atLock, change);
+  } catch (error) {
+    return { lockCommit, violations: [violation('PROJECT_INVALID', error.message)] };
+  }
   let lock;
   try {
     lock = JSON.parse(atLock.read(lockPath).toString('utf8'));
@@ -64,14 +79,14 @@ export function integrity({ root = '.', base, head, change }) {
     return { lockCommit, violations: [violation('LOCK_INVALID', `cannot parse ${lockPath}: ${error.message}`, lockPath)] };
   }
   const locked = lock.files ?? {};
-  const extra = new Set(Object.keys(locked).filter((f) => !protectedPath(f, change, new Set())));
+  const extra = new Set(Object.keys(locked).filter((f) => !protectedPath(f, change, new Set(), suites)));
 
   // 1. The lock covers everything it must, and matches the lock commit.
   for (const f of lockedFiles(atLock, change)) {
     if (!(f in locked)) out.push(violation('LOCK_INCOMPLETE', `${f} exists at the lock commit but is not in the lock`, f));
   }
-  if (!Object.keys(locked).some((f) => f.startsWith(`${acceptanceDirFor(change)}/`))) {
-    out.push(violation('LOCK_NO_TESTS', `the lock has no file under ${acceptanceDirFor(change)}/`, lockPath));
+  if (!lockHasTests(atLock, change, locked)) {
+    out.push(violation('LOCK_NO_TESTS', `the lock has no file under ${suites.map((s) => `${s.dir}/`).join(' or ')}`, lockPath));
   }
   for (const [f, hash] of Object.entries(locked)) {
     const content = atLock.read(f);
@@ -85,7 +100,7 @@ export function integrity({ root = '.', base, head, change }) {
     for (const line of diff) {
       const [status, from, to] = line.split('\t');
       if (status === 'R100' && isArchiveMove(from, to, change)) continue;
-      const touched = [from, to].filter(Boolean).filter((p) => protectedPath(p, change, extra));
+      const touched = [from, to].filter(Boolean).filter((p) => protectedPath(p, change, extra, suites));
       for (const p of touched) {
         out.push(violation('LOCKED_PATH_CHANGED', `commit ${c.slice(0, 8)} changes locked path ${p} (${status})`, p));
       }
@@ -111,6 +126,8 @@ export function integrity({ root = '.', base, head, change }) {
  * not count). The lock commit is checked out in a temporary worktree and
  * `prepare` (e.g. `composer install`) runs there first, so dependencies and
  * the Composer autoloader resolve to the lock commit, never to HEAD.
+ * Only PHPUnit suites run here (PHPUnit 13 output); a project with another
+ * runner measures this outside the CI (the factory) and passes --no-tests.
  */
 export function redAtLock({ root = '.', lockCommit, change, phpunit, prepare = null }) {
   const out = [];
@@ -122,8 +139,9 @@ export function redAtLock({ root = '.', lockCommit, change, phpunit, prepare = n
       const r = spawnSync(prepare, { cwd: work, shell: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
       if (r.status !== 0) throw new Error(`prepare command failed at the lock commit (exit ${r.status}): ${`${r.stdout}${r.stderr}`.trim().split('\n').slice(-5).join(' | ')}`);
     }
-    const changeAtLock = loadChange(gitTree(repo, lockCommit), change);
-    const { tests } = runAcceptance({ cwd: work, phpunit, dir: acceptanceDirFor(change) });
+    const atLock = gitTree(repo, lockCommit);
+    const changeAtLock = loadChange(atLock, change);
+    const tests = phpunitSuites(atLock, change).flatMap((s) => runAcceptance({ cwd: work, phpunit, dir: s.dir }).tests);
     for (const s of deltaScenarios(changeAtLock).filter((x) => x.id)) {
       const mine = tests.filter((t) => t.scenarios.includes(s.id));
       if (mine.length === 0) out.push(violation('SCENARIO_UNTESTED_AT_LOCK', `${s.id} has no acceptance test at the lock commit`, s.file, s.line));

@@ -1,0 +1,85 @@
+name: esteira-spec
+
+# Portão de spec leve, só Node, para um consumidor que não usa o php-app.yml (ex.: galiotto-metrics) e mede os
+# testes de aceite fora da CI. O consumidor chama este workflow por SHA, num job do próprio CI, e põe esse job no
+# agregador que a branch exige:
+#
+#   jobs:
+#     spec:
+#       permissions:
+#         contents: read
+#       uses: ozea-labs/esteira/.github/workflows/spec.yml@<sha> # vX.Y.Z
+#
+# Roda gate/spec-node.sh: OpenSpec fixado, skills sem edição, regras do openspec/config.yaml, validate --strict,
+# lint (prefixo do openspec/ozea.json) e, no PR que entrega uma change, escopo, arquivamento e hashes da trava.
+# O SHA da esteira vem da linha `uses:` do arquivo de chamada, como no php-app.yml.
+
+on:
+  workflow_call:
+    inputs:
+      esteira-sha:
+        description: Só para o self-test da esteira. O consumidor omite; o SHA vem da linha `uses:` do arquivo de chamada.
+        required: false
+        type: string
+        default: ""
+      working-directory:
+        description: Raiz do OpenSpec do consumidor, relativa à raiz do repositório.
+        required: false
+        type: string
+        default: .
+
+permissions: {}
+
+jobs:
+  spec:
+    name: spec
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      OPENSPEC_TELEMETRY: "0"
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Consumidor (head do PR, histórico completo)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # A integridade lê o histórico do PR (commit da trava), então usa o head do PR, não o merge sintético.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: SHA da esteira (da linha `uses:` do arquivo de chamada)
+        id: sha
+        working-directory: .
+        env:
+          INPUT_SHA: ${{ inputs.esteira-sha }}
+        run: |
+          sha="$INPUT_SHA"
+          if [ -z "$sha" ]; then
+            caller="${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY"/}"; caller="${caller%@*}"
+            sha="$(sed -nE 's|.*ozea-labs/esteira/\.github/workflows/spec\.yml@([0-9a-f]{40}).*|\1|p' "$caller" | head -1)"
+            echo "arquivo de chamada: $caller"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::não achei o SHA da esteira (uses: ozea-labs/esteira/.github/workflows/spec.yml@<sha de 40 caracteres>)"; exit 1; }
+          echo "esteira: $sha"
+          echo "esteira-sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Esteira
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ozea-labs/esteira
+          ref: ${{ steps.sha.outputs.esteira-sha }}
+          path: .esteira
+          persist-credentials: false
+      - name: Tira a esteira do workspace
+        working-directory: .
+        run: mv .esteira "$RUNNER_TEMP/esteira"
+      - name: Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Portão de spec (sem testes)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash "$RUNNER_TEMP/esteira/gate/spec-node.sh" "${BASE_SHA:-HEAD}"

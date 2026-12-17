@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Entry point of the `spec` CI job (OPS-67, AC9-AC11). Usage:
 //   node scripts/spec/check.mjs --base <rev> [--head HEAD] [--root .]
-//        [--event $GITHUB_EVENT_PATH] [--phpunit "<cmd>"] [--prepare "<cmd>"]
+//        [--event $GITHUB_EVENT_PATH] [--phpunit "<cmd>" | --no-tests] [--prepare "<cmd>"]
 //        [--openspec bin/openspec]
 // --prepare runs inside the lock-commit worktree before PHPUnit (CI: composer install).
+// --no-tests: the project measures red-at-lock and conformance outside the CI
+// (the factory, before the lock and before the merge); the CI keeps validate,
+// lint, scope, archive state and the lock hashes, without running any test.
 //
 // Always: `openspec validate --all --strict` and the Ozea lint.
 // When the PR touches a change: exactly one change, archived, integrity
@@ -15,10 +18,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { conformance } from './conformance.mjs';
-import { integrity, redAtLock } from './integrity.mjs';
+import { integrity, phpunitSuites, redAtLock } from './integrity.mjs';
 import { lint } from './lint.mjs';
 import { runAcceptance } from './lib/phpunit.mjs';
-import { acceptanceDirFor, activeChangeNames, changeOfPath, fsTree, git, loadChange } from './lib/repo.mjs';
+import { activeChangeNames, changeOfPath, fsTree, git, loadChange } from './lib/repo.mjs';
 import { UsageError, parseArgs, printViolations, runCli, violation } from './lib/report.mjs';
 
 export const FACTORY_LABEL = 'fabrica';
@@ -73,7 +76,8 @@ function validateStrict(root, openspec) {
     .flatMap((i) => i.issues.map((x) => violation('OPENSPEC_INVALID', `${i.type} ${i.id}: ${x.path ? `${x.path}: ` : ''}${x.message}`)));
 }
 
-export function check({ root = '.', base, head = 'HEAD', event = null, phpunit = null, prepare = null, openspec = 'bin/openspec', out = 'build/spec/conformance.json' }) {
+export function check({ root = '.', base, head = 'HEAD', event = null, phpunit = null, noTests = false, prepare = null, openspec = 'bin/openspec', out = 'build/spec/conformance.json' }) {
+  if (phpunit && noTests) throw new UsageError('--phpunit and --no-tests are mutually exclusive');
   const results = {};
   results['openspec-validate'] = validateStrict(root, openspec);
 
@@ -102,8 +106,11 @@ export function check({ root = '.', base, head = 'HEAD', event = null, phpunit =
   results['spec-integrity'] = violations;
   if (phpunit && lockCommit) results['spec-integrity'].push(...redAtLock({ root, lockCommit, change: name, phpunit, prepare }));
 
-  if (phpunit) {
-    const { tests } = runAcceptance({ cwd: root, phpunit, dir: acceptanceDirFor(name) });
+  if (noTests) {
+    process.stdout.write(`spec-check: ${name}: red-at-lock and conformance are measured outside the CI (--no-tests); the lock hashes were checked.\n`);
+    results['spec-conformance'] = [];
+  } else if (phpunit) {
+    const tests = phpunitSuites(tree, name).flatMap((s) => runAcceptance({ cwd: root, phpunit, dir: s.dir }).tests);
     const conf = conformance({ change, tests });
     results['spec-conformance'] = conf.violations;
     const outPath = join(root, out);
@@ -119,10 +126,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await runCli('spec-check', (argv) => {
     const args = parseArgs(argv, {
       root: { default: '.' }, base: {}, head: { default: 'HEAD' }, event: { default: process.env.GITHUB_EVENT_PATH ?? null },
-      phpunit: {}, prepare: {}, openspec: { default: 'bin/openspec' }, out: { default: 'build/spec/conformance.json' },
+      phpunit: {}, 'no-tests': { flag: true }, prepare: {}, openspec: { default: 'bin/openspec' }, out: { default: 'build/spec/conformance.json' },
     });
     if (!args.base) throw new UsageError('--base is required');
-    const results = check(args);
+    const results = check({ ...args, noTests: Boolean(args['no-tests']) });
     const all = [];
     for (const [name, violations] of Object.entries(results)) {
       printViolations(name, violations);

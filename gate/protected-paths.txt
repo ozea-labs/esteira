@@ -27,6 +27,7 @@ phpunit*.xml*
 .semgrepignore
 .trivyignore
 openspec/config.yaml
+openspec/ozea.json
 
 # Scripts que o portão executa a partir do consumidor (smoke e suíte de ponta a ponta)
 scripts/quality/**

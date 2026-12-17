@@ -1,7 +1,8 @@
 name: self-test
 
-# A esteira testa a si mesma: roda o php-app.yml contra fixtures/php-app (consumidor de exemplo),
-# os testes dos checks de spec, e a suíte de casos envenenados, que o portão precisa reprovar.
+# A esteira testa a si mesma: roda o php-app.yml contra fixtures/php-app (consumidor de exemplo), o spec.yml
+# (portão leve, só Node) contra fixtures/spec-app, os testes dos checks de spec, e a suíte de casos envenenados,
+# que o portão precisa reprovar.
 on:
   pull_request:
     branches: [main]
@@ -23,6 +24,14 @@ jobs:
       esteira-sha: ${{ github.event.pull_request.head.sha || github.sha }}
       config-file: fixtures/php-app/esteira.env
       working-directory: fixtures/php-app
+
+  spec-node:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/spec.yml
+    with:
+      esteira-sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      working-directory: fixtures/spec-app
 
   spec-unit:
     name: spec-unit
@@ -63,7 +72,7 @@ jobs:
 
   self-test-ok:
     name: self-test-ok
-    needs: [gate, spec-unit, poisoned]
+    needs: [gate, spec-node, spec-unit, poisoned]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -75,4 +84,4 @@ jobs:
         run: |
           bad="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS")"
           if [ -n "$bad" ]; then echo "::error::$bad"; exit 1; fi
-          echo "gate, spec-unit e poisoned verdes"
+          echo "gate, spec-node, spec-unit e poisoned verdes"

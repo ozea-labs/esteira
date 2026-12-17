@@ -1,0 +1,10 @@
+schema: spec-driven
+
+# Consumidor de exemplo do spec.yml (portão leve, só Node). O prefixo e as pastas de aceite vêm do ozea.json.
+context: |
+  Fixture of the light spec gate: a project whose acceptance tests are PHPUnit and Playwright, measured outside the CI.
+
+rules:
+  proposal:
+    - >-
+      Start with the Jira key of the ticket in the first line of "## Why".

@@ -1,0 +1,8 @@
+{
+  "scenarioPrefix": "GM",
+  "acceptance": [
+    { "name": "api", "dir": "api/test/Cases/Acceptance/{Change}", "runner": "phpunit" },
+    { "name": "web", "dir": "web/e2e/acceptance/{change}", "runner": "playwright" }
+  ],
+  "private": ["api/app/**", "web/src/**"]
+}

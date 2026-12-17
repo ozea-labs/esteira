@@ -10,6 +10,7 @@ daqui fixados por SHA e mantém só a configuração própria.
 |---|---|
 | `.github/workflows/php-app.yml` | Portão de uma aplicação PHP: `config`, `security`, `integrity`, `php`, `spec`, `image` e o agregador `ci-ok` |
 | `.github/workflows/publish.yml` | Publica no GHCR o arquivo OCI que o `php-app.yml` construiu e escaneou, e confere o digest |
+| `.github/workflows/spec.yml` | Portão de spec leve, só Node, para quem não usa o `php-app.yml` e mede os testes de aceite fora da CI (`gate/spec-node.sh`) |
 | `gate/*.sh` | Os passos do portão. O CI e o `make gate` rodam os mesmos scripts |
 | `gate/versions.env` | Ferramentas fixadas por digest (actionlint, zizmor, Gitleaks, Semgrep, OSV, Hadolint, Trivy, skopeo) |
 | `gate/spec/` | Checks de spec do OpenSpec (OPS-67) e o OpenSpec fixado |
@@ -136,6 +137,49 @@ include $(ESTEIRA_DIR)/Makefile.include
 
 `.cache/` vai no `.gitignore`. Precisa de Docker, `gh` com a extensão `gh-actions-lock` e, para a etapa de spec,
 Node 22 onde o PHP roda.
+
+## Projeto no OpenSpec: `openspec/ozea.json`
+
+Os checks de spec leem do consumidor o prefixo dos cenários e as pastas dos testes de aceite. Sem o arquivo valem os
+valores do Receivables (`RCV-`, `tests/Acceptance/<Change>`, PHPUnit), então quem não o tem não muda.
+
+```json
+{
+  "scenarioPrefix": "GM",
+  "acceptance": [
+    { "name": "api", "dir": "api/test/Cases/Acceptance/{Change}", "runner": "phpunit" },
+    { "name": "web", "dir": "web/e2e/acceptance/{change}", "runner": "playwright" }
+  ],
+  "private": ["api/app/**", "web/src/**"]
+}
+```
+
+- `scenarioPrefix`: o lint exige `<PREFIXO>-<CAPACIDADE>-<NNN>` em todo cenário.
+- `acceptance`: uma pasta por suíte e por change (`{Change}` em PascalCase, `{change}` como está). A trava cobre
+  todas as pastas e o próprio `ozea.json`; a integridade reprova mudança em qualquer um deles depois da trava. Uma
+  change pode testar por uma suíte só, mas precisa de pelo menos um teste.
+- `runner`: `phpunit` ou `playwright`. O vermelho na trava e a conformidade da CI (`spec.sh`, com
+  `SPEC_PHPUNIT_CMD`) só rodam PHPUnit; um projeto com outra suíte usa o portão leve abaixo e mede os dois fora da
+  CI (a fábrica faz isso antes da trava e antes do merge).
+- `private`: o código de produção que o agente de testes de aceite não lê (a fábrica nega a leitura).
+
+O arquivo está em `gate/protected-paths.txt`.
+
+## Portão de spec leve (`spec.yml`)
+
+Para um consumidor com CI própria (sem o `php-app.yml`), num job do mesmo workflow que o agregador exigido:
+
+```yaml
+jobs:
+  spec:
+    permissions:
+      contents: read
+    uses: ozea-labs/esteira/.github/workflows/spec.yml@<sha> # vX.Y.Z
+```
+
+Roda, sem PHP e sem banco: OpenSpec fixado, skills sem edição, regras do `openspec/config.yaml`, `validate --strict`,
+lint e, no PR que entrega uma change, escopo, arquivamento e os hashes da trava (`check.mjs --no-tests`). Nenhum teste
+roda aqui. O `scripts/esteira.sh` do consumidor lê o SHA desta linha `uses:`.
 
 ## Atualizar a esteira
 
