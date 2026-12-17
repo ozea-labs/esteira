@@ -10,6 +10,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { phpunitSuites } from './integrity.mjs';
 import { joinResults, runAcceptance } from './lib/phpunit.mjs';
 import { acceptanceDirFor, deltaScenarios, fsTree, loadChange } from './lib/repo.mjs';
 import { UsageError, parseArgs, printViolations, runCli, violation } from './lib/report.mjs';
@@ -62,7 +63,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (args['list-xml'] && args.junit) {
       tests = joinResults(readFileSync(args['list-xml'], 'utf8'), readFileSync(args.junit, 'utf8'));
     } else if (args.phpunit) {
-      tests = runAcceptance({ cwd: args.root, phpunit: args.phpunit, dir: acceptanceDirFor(args.change) }).tests;
+      tests = phpunitSuites(fsTree(args.root), args.change).flatMap((s) => runAcceptance({ cwd: args.root, phpunit: args.phpunit, dir: s.dir }).tests);
     } else {
       throw new UsageError('pass --phpunit "<cmd>" or both --list-xml and --junit');
     }

@@ -3,7 +3,10 @@
 // `openspec validate --strict` remains the authority on structure; these
 // parsers only extract what the Ozea rules need.
 
-export const SCENARIO_ID = /^(RCV-[A-Z0-9]{2,12}-\d{3})(?:\s|$)/;
+import { DEFAULT_PROJECT, scenarioIdPattern } from './project.mjs';
+
+/** Scenario ID of the default project (Receivables); other prefixes come from openspec/ozea.json. */
+export const SCENARIO_ID = scenarioIdPattern(DEFAULT_PROJECT.scenarioPrefix);
 const OP_HEADER = /^## (ADDED|MODIFIED|REMOVED|RENAMED) Requirements\s*$/;
 const REQUIREMENT = /^### Requirement:\s*(.+?)\s*#*\s*$/;
 const SCENARIO = /^#### Scenario:\s*(.+?)\s*#*\s*$/;
@@ -26,9 +29,10 @@ function lines(text) {
 
 /**
  * Parses a delta spec (changes/<c>/specs/**) or a living spec (openspec/specs/**).
- * Living-spec requirements get op "SPEC".
+ * Living-spec requirements get op "SPEC". `prefix` is the project's scenario prefix.
  */
-export function parseSpec(text) {
+export function parseSpec(text, { prefix = DEFAULT_PROJECT.scenarioPrefix } = {}) {
+  const scenarioId = prefix === DEFAULT_PROJECT.scenarioPrefix ? SCENARIO_ID : scenarioIdPattern(prefix);
   const requirements = [];
   let op = null;
   let requirement = null;
@@ -61,7 +65,7 @@ export function parseSpec(text) {
     const scnMatch = l.match(SCENARIO);
     if (scnMatch && requirement) {
       const name = scnMatch[1];
-      const id = name.match(SCENARIO_ID);
+      const id = name.match(scenarioId);
       scenario = {
         name,
         line,

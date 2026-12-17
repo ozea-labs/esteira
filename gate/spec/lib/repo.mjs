@@ -6,6 +6,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { parseDesign, parseProposal, parseSpec, parseTasks } from './markdown.mjs';
+import { acceptanceSuites, loadProject, pascalCase } from './project.mjs';
+
+export { pascalCase };
 
 export const CHANGES_DIR = 'openspec/changes';
 export const ARCHIVE_DIR = 'openspec/changes/archive';
@@ -69,16 +72,19 @@ export function gitTree(root, rev) {
   };
 }
 
-export function pascalCase(changeName) {
-  return changeName
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((p) => p[0].toUpperCase() + p.slice(1))
-    .join('');
-}
-
+/** Acceptance folder of the default project (Receivables): tests/Acceptance/<ChangeInPascalCase>. */
 export function acceptanceDirFor(changeName) {
   return `${ACCEPTANCE_DIR}/${pascalCase(changeName)}`;
+}
+
+/** Acceptance suites of a change in `tree`, from openspec/ozea.json: [{ name, runner, dir }]. */
+export function acceptanceSuitesFor(tree, changeName) {
+  return acceptanceSuites(loadProject(tree), changeName);
+}
+
+/** True when `path` is inside one of the acceptance folders. */
+export function inAcceptanceDir(path, suites) {
+  return suites.some((s) => path.startsWith(`${s.dir}/`));
 }
 
 /** Name of the change a path belongs to, active or archived, or null. */
@@ -110,6 +116,7 @@ export function loadChange(tree, name) {
   const located = locateChange(tree, name);
   if (!located) return null;
   const { dir, archived } = located;
+  const { scenarioPrefix: prefix } = loadProject(tree);
   const proposalText = text(tree.read(`${dir}/proposal.md`));
   const designText = text(tree.read(`${dir}/design.md`));
   const tasksText = text(tree.read(`${dir}/tasks.md`));
@@ -119,7 +126,7 @@ export function loadChange(tree, name) {
     .map((file) => ({
       file,
       capability: file.slice(`${dir}/specs/`.length).replace(/\/spec\.md$/, '').replace(/\.md$/, ''),
-      parsed: parseSpec(text(tree.read(file))),
+      parsed: parseSpec(text(tree.read(file)), { prefix }),
     }));
   return {
     name,
@@ -133,13 +140,14 @@ export function loadChange(tree, name) {
 }
 
 export function loadLivingSpecs(tree) {
+  const { scenarioPrefix: prefix } = loadProject(tree);
   return tree
     .files(SPECS_DIR)
     .filter((f) => f.endsWith('/spec.md'))
     .map((file) => ({
       file,
       capability: file.slice(`${SPECS_DIR}/`.length).replace(/\/spec\.md$/, ''),
-      parsed: parseSpec(text(tree.read(file))),
+      parsed: parseSpec(text(tree.read(file)), { prefix }),
     }));
 }
 
