@@ -5,6 +5,15 @@ export function violation(code, message, file = null, line = null) {
   return { code, message, file, line };
 }
 
+/**
+ * A file name or a JSON error may carry line breaks, and a line that starts
+ * with `::` is a command for the Actions runner.
+ */
+export function printable(v) {
+  const clean = (s) => s.replace(/[\x00-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+  return { ...v, message: clean(v.message), file: v.file && clean(v.file) };
+}
+
 export class UsageError extends Error {}
 
 export function parseArgs(argv, spec) {
@@ -31,7 +40,8 @@ export function parseArgs(argv, spec) {
   return out;
 }
 
-export function printViolations(name, violations, { json = false } = {}) {
+/** `warning`: the violations are printed as warnings; the caller must not count them. */
+export function printViolations(name, violations, { json = false, warning = false } = {}) {
   if (json) {
     process.stdout.write(`${JSON.stringify({ check: name, ok: violations.length === 0, violations }, null, 2)}\n`);
     return;
@@ -41,10 +51,14 @@ export function printViolations(name, violations, { json = false } = {}) {
     const where = v.file ? `${v.file}${v.line ? `:${v.line}` : ''}` : '';
     if (annotate) {
       const loc = v.file ? ` file=${v.file}${v.line ? `,line=${v.line}` : ''}` : '';
-      process.stdout.write(`::error${loc}::[${name}] ${v.code}: ${v.message}\n`);
+      process.stdout.write(`::${warning ? 'warning' : 'error'}${loc}::[${name}] ${v.code}: ${v.message}\n`);
     } else {
       process.stdout.write(`${name} ${v.code} ${where} ${v.message}\n`);
     }
+  }
+  if (warning && violations.length > 0) {
+    process.stdout.write(`${name}: ${violations.length} warning(s); this mode does not fail the check\n`);
+    return;
   }
   process.stdout.write(`${name}: ${violations.length === 0 ? 'ok' : `${violations.length} violation(s)`}\n`);
 }

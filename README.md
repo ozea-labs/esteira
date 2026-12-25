@@ -43,7 +43,8 @@ daqui fixados por SHA e mantém só a configuração própria.
 - **publish** (só push na branch padrão, depois do `gate`): empurra o mesmo arquivo com `skopeo --preserve-digests`
   nas tags `sha-<40>`, `sha-<7>` e `main`, e falha se o digest publicado for diferente do escaneado.
 
-Nada roda só como aviso. Os limiares moram aqui, não no consumidor.
+Nada roda só como aviso, com uma exceção: o escopo das pastas de aceite do `spec.yml`, que nasce desligado e tem um
+modo `warn` para o consumidor medir antes de reprovar. Os limiares moram aqui, não no consumidor.
 
 ## Como consumir
 
@@ -181,9 +182,127 @@ Roda, sem PHP e sem banco: OpenSpec fixado, skills sem edição, regras do `open
 lint e, no PR que entrega uma change, escopo, arquivamento e os hashes da trava (`check.mjs --no-tests`). Nenhum teste
 roda aqui. O `scripts/esteira.sh` do consumidor lê o SHA desta linha `uses:`.
 
+### Escopo das pastas de aceite (`acceptance-scope`)
+
+Regra: o PR de uma change não mexe em teste de aceite de outra. A entrada `acceptance-scope` liga a conferência
+(`gate/spec/acceptance-scope.mjs`):
+
+| Modo | Efeito |
+|---|---|
+| `off` (padrão) | A conferência nova não roda. A integridade ficou mais estrita em trava recriada e em nomes com acento (abaixo) |
+| `warn` | Cada violação sai no log e como anotação de aviso no PR, e o job passa |
+| `enforce` | A violação reprova o job |
+
+```yaml
+    uses: ozea-labs/esteira/.github/workflows/spec.yml@<sha> # vX.Y.Z
+    with:
+      acceptance-scope: warn
+```
+
+Outro valor, inclusive vazio, é erro de uso e reprova. Na linha de comando:
+`check.mjs --acceptance-scope off|warn|enforce`, com `--base` em SHA completo, ou o segundo argumento do
+`gate/spec-node.sh`. O `php-app.yml` não tem a entrada.
+
+**O que muda ao subir o SHA da esteira, em qualquer modo, inclusive `off`** (vale também para o `php-app.yml`, que usa a
+mesma integridade):
+
+- mais de um commit do PR criando a trava da change reprova com `LOCK_RECREATED`;
+- nome de arquivo ou de change com acento passa a ser lido direito. Um teste próprio com acento no nome deixa de dar um
+  `LOCK_INCOMPLETE` falso. Um PR que edita arquivo com acento dentro de uma change arquivada passa a ser tratado como
+  em qualquer outro arquivo dela: reprova, como já reprovava sem acento;
+- nome com quebra de linha sai numa linha só;
+- com várias bases de merge, some da saída de erro o aviso `multiple merge bases` do git.
+
+A integridade olha commit por commit depois da trava, e só os caminhos da própria change; o que muda dentro de um
+commit de merge ela não vê. Esta conferência olha a **diferença líquida** entre o ancestral comum (`git merge-base` do
+SHA base do PR com o head) e o head, nas pastas de aceite de todas as changes e no que é comum a elas (a pasta-mãe).
+As pastas valem pelo `ozea.json` da base, da trava e do head juntos. Só pode mudar:
+
+1. a pasta da própria change, idêntica no head ao commit da trava (nenhum arquivo a mais, a menos ou diferente);
+2. arquivo de outra change que está na trava (`lock.mjs --include`), com o hash da trava;
+3. arquivo de outra change que está no registro de conciliação, com o hash do conteúdo no head.
+
+Arquivo que no head é idêntico (conteúdo e modo) ao da ponta da base não é mudança do PR e passa. É o caso do PR
+empilhado cujo PR de baixo entrou por squash.
+
+O resto é violação: `ACCEPTANCE_OUT_OF_SCOPE` (arquivo, status e de qual change é a pasta),
+`ACCEPTANCE_CHANGED_AFTER_LOCK`, `ACCEPTANCE_NOT_A_FILE`, `RECONCILIATION_INVALID` e `RECONCILIATION_HASH_MISMATCH`.
+Também reprovam o PR com mais de um ancestral comum com a base (`MULTIPLE_MERGE_BASES`: a diferença seria ambígua;
+mescle a ponta da base na branch) e pasta de change sem nome válido, como a arquivada sem data
+(`CHANGE_FOLDER_INVALID`).
+A trava e o registro liberam conteúdo; apagar ou mover arquivo de outra change, trocá-lo por link simbólico ou mudar o
+modo dele depois da trava é sempre violação.
+
+**Trazer a base para a branch é por merge.** O merge avança o ancestral comum, e o que veio da base sai da diferença.
+Um cherry-pick de commit da base passa enquanto o arquivo for idêntico ao da ponta da base; se a base mudar o arquivo de
+novo, ou se o commit vier de outra branch, é violação.
+
+**Registro de conciliação.** `openspec/changes/<change>/acceptance-reconciliation.json`, para o passo da fábrica que
+ajusta testes antigos depois do código, com um revisor independente. É escrito depois da trava, que não o protege, e
+o `openspec archive` o leva junto com a pasta da change.
+
+```json
+{
+  "version": 1,
+  "change": "gm-210-operador-sei-bip-foi",
+  "files": [
+    {
+      "path": "api/test/Cases/Acceptance/Gm174OperadorBipoEtiquetaConfiro/PackageCheckApiTest.php",
+      "reason": "O bipe agora devolve o som junto com o resultado.",
+      "verdict": "approved",
+      "sha256": "<sha256 do conteúdo no commit final, 64 dígitos hexadecimais minúsculos>"
+    }
+  ]
+}
+```
+
+Os quatro campos são obrigatórios; `verdict` só aceita `approved`. Cada caminho aparece uma vez e tem de ser um arquivo
+que já existia na base, dentro da pasta de aceite de uma change que a base conhece, e que continua no head. O registro não
+libera arquivo novo nem o que fica na pasta-mãe, comum a todas as changes. Campos a mais são ignorados. O hash é o do conteúdo no git
+(`git show HEAD:<caminho> | sha256sum`), não o da cópia de trabalho.
+
+**Limites, com todas as letras:**
+
+- O registro é escrito na máquina do agente. **A CI não prova quem o escreveu, nem que houve um revisor.** Um agente
+  pode escrever o próprio `approved`. O que o registro dá é consistência (o que mudou é o que está declarado) e a
+  mudança à vista no PR. Vale o mesmo para a lista da trava.
+- **PR sem change não passa pela conferência**, e a saída diz isso. Um PR sem pasta de change pode apagar ou enfraquecer
+  o teste de aceite de qualquer ticket e sair verde. Também não há ainda saída legítima, num PR de change, para apagar ou
+  mover teste obsoleto. Os dois ficam para um PR seguinte.
+- A integridade reprova a trava criada mais de uma vez no histórico do PR (`LOCK_RECREATED`), mesmo escondida por
+  `git merge -s ours`. **Reescrever a branch com force-push, ou recomeçar com outra branch ou outro nome de change,
+  continua possível**: a trava antiga some ou deixa de ser a da change entregue. Só fecha quando o SHA da trava for
+  registrado fora do alcance do agente. Repetir o truque do `merge -s ours` com outro nome de change não é pego.
+- **A trava libera mais que o registro.** Arquivo da pasta-mãe, arquivo novo em pasta de outro ticket e `.gitattributes`
+  passam se estiverem em `lock.files`.
+- O modo está no arquivo de chamada, que é o do próprio PR: quem pode mudar `.github/workflows` pode desligá-lo.
+- `working-directory` diferente da raiz do repositório: os checks de PR não acham a change, e a conferência não roda.
+
+### Antes de ligar o `enforce`
+
+O `enforce` só vale o que o repositório do consumidor garante em volta dele. Antes de ligar:
+
+- **A branch base exige PR e o check no GitHub.** Sem isso, o `enforce` fica vermelho e não impede o merge.
+- **"Rebase merging" desligado no repositório.** Com "Rebase and merge", o GitHub descarta os commits de merge do PR. Um PR
+  que enfraquece o teste de outro ticket num commit e o restaura dentro de um commit de merge passa verde, porque a
+  diferença líquida é vazia, e o rebase leva só o enfraquecimento. O squash não tem esse problema.
+- **Branch atualizada com a base antes do merge** ("Require branches to be up to date before merging"). Se a base muda um
+  teste e depois desfaz, um PR que copiou a versão do meio passa verde contra a base daquele momento e, mesclado depois do
+  revert, leva essa versão de volta.
+- **O PR sem pasta de change não é conferido.** Fica para o próximo PR da esteira.
+- **O fluxo do consumidor escuta a troca da base do PR** (`edited` em `pull_request.types`). Sem isso, um PR aberto contra
+  outra branch e depois apontado para a base mantém o check verde, medido contra a base antiga. Se depender da etiqueta
+  `fabrica`, ele escuta também `labeled`: a etiqueta entra 1 a 2 segundos depois da criação do PR.
+
 ## Atualizar a esteira
 
-1. PR aqui, com o `self-test` verde (consumidor de exemplo, testes dos checks de spec e casos envenenados).
+1. PR aqui, com o `self-test` verde (consumidor de exemplo, testes dos checks de spec e casos envenenados). Para rodar
+   os testes dos checks na máquina, instale antes o OpenSpec fixado; sem ele, os testes que o chamam falham:
+
+   ```sh
+   npm ci --ignore-scripts --no-audit --no-fund --prefix gate/spec/openspec
+   node --test 'gate/spec/test/*.test.mjs' 'gate/checks/test/*.test.mjs'
+   ```
 2. Merge e tag `vX.Y.Z`.
 3. O Dependabot de cada consumidor abre o PR que troca o SHA no `gate.yml` e regenera o `actions.lock`. O PR abre
    primeiro no piloto (Receivables); os outros sobem depois que ele fica verde.

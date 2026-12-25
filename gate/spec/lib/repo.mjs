@@ -50,7 +50,7 @@ export function fsTree(root) {
 /** Reader over a Git revision. */
 export function gitTree(root, rev) {
   const lsFiles = (dir) =>
-    git(root, ['ls-tree', '-r', '--name-only', rev, '--', `${dir}/`]).split('\n').filter(Boolean);
+    git(root, ['ls-tree', '-r', '-z', '--name-only', rev, '--', `${dir}/`]).split('\0').filter(Boolean);
   return {
     files: (dir) => lsFiles(dir).sort(),
     dirs: (dir) => {
@@ -85,6 +85,11 @@ export function acceptanceSuitesFor(tree, changeName) {
 /** True when `path` is inside one of the acceptance folders. */
 export function inAcceptanceDir(path, suites) {
   return suites.some((s) => path.startsWith(`${s.dir}/`));
+}
+
+/** Every best common ancestor of two revisions, in the order git uses: `a...b` takes the first. */
+export function mergeBases(root, a, b) {
+  return git(root, ['merge-base', '--all', a, b]).split('\n').filter(Boolean);
 }
 
 /** Name of the change a path belongs to, active or archived, or null. */

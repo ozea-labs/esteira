@@ -2,7 +2,7 @@
 // Entry point of the `spec` CI job (OPS-67, AC9-AC11). Usage:
 //   node scripts/spec/check.mjs --base <rev> [--head HEAD] [--root .]
 //        [--event $GITHUB_EVENT_PATH] [--phpunit "<cmd>" | --no-tests] [--prepare "<cmd>"]
-//        [--openspec bin/openspec]
+//        [--openspec bin/openspec] [--acceptance-scope off|warn|enforce]
 // --prepare runs inside the lock-commit worktree before PHPUnit (CI: composer install).
 // --no-tests: the project measures red-at-lock and conformance outside the CI
 // (the factory, before the lock and before the merge); the CI keeps validate,
@@ -12,23 +12,34 @@
 // When the PR touches a change: exactly one change, archived, integrity
 // (with the red-at-lock run when --phpunit is given) and conformance.
 // A PR labelled `fabrica` must touch exactly one change.
+//
+// --acceptance-scope (default off): the PR of a change does not touch the
+// acceptance tests of another one (acceptance-scope.mjs). `warn` prints the
+// violations and passes; `enforce` fails. --base must then be a full SHA.
 
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SCOPE_MODES, acceptanceScope, scopePreconditions } from './acceptance-scope.mjs';
 import { conformance } from './conformance.mjs';
 import { integrity, phpunitSuites, redAtLock } from './integrity.mjs';
 import { lint } from './lint.mjs';
 import { runAcceptance } from './lib/phpunit.mjs';
-import { activeChangeNames, changeOfPath, fsTree, git, loadChange } from './lib/repo.mjs';
+import { activeChangeNames, changeOfPath, fsTree, git, loadChange, mergeBases } from './lib/repo.mjs';
 import { UsageError, parseArgs, printViolations, runCli, violation } from './lib/report.mjs';
 
 export const FACTORY_LABEL = 'fabrica';
+const SCOPE_CHECK = 'spec-acceptance-scope';
 
-export function touchedChanges(root, base, head) {
-  const files = git(root, ['diff', '--name-only', `${base}...${head}`]).split('\n').filter(Boolean);
-  return [...new Set(files.map(changeOfPath).filter(Boolean))].sort();
+/** Files that differ between the merge base and head. */
+export function changedPaths(root, mergeBase, head) {
+  return git(root, ['diff', '--name-only', '-z', mergeBase, head]).split('\0').filter(Boolean);
+}
+
+/** Changes the paths belong to. A path with a control character has no change (see scopePreconditions). */
+export function touchedChanges(paths) {
+  return [...new Set(paths.filter((p) => !/[\x00-\x1f\x7f]/.test(p)).map(changeOfPath).filter(Boolean))].sort();
 }
 
 export function prLabels(eventPath) {
@@ -76,12 +87,15 @@ function validateStrict(root, openspec) {
     .flatMap((i) => i.issues.map((x) => violation('OPENSPEC_INVALID', `${i.type} ${i.id}: ${x.path ? `${x.path}: ` : ''}${x.message}`)));
 }
 
-export function check({ root = '.', base, head = 'HEAD', event = null, phpunit = null, noTests = false, prepare = null, openspec = 'bin/openspec', out = 'build/spec/conformance.json' }) {
+export function check({ root = '.', base, head = 'HEAD', event = null, phpunit = null, noTests = false, prepare = null, openspec = 'bin/openspec', out = 'build/spec/conformance.json', acceptanceScopeMode = 'off' }) {
   if (phpunit && noTests) throw new UsageError('--phpunit and --no-tests are mutually exclusive');
+  if (!SCOPE_MODES.includes(acceptanceScopeMode)) throw new UsageError(`--acceptance-scope must be one of ${SCOPE_MODES.join(', ')}, not "${acceptanceScopeMode}"`);
   const results = {};
   results['openspec-validate'] = validateStrict(root, openspec);
 
-  const touched = touchedChanges(root, base, head);
+  const bases = mergeBases(root, base, head);
+  const paths = changedPaths(root, bases[0], head);
+  const touched = touchedChanges(paths);
   const tree = fsTree(root);
   // Active changes plus the change this PR archived: an archived change is no
   // longer listed as active, but its proposal and delta must still pass.
@@ -89,8 +103,15 @@ export function check({ root = '.', base, head = 'HEAD', event = null, phpunit =
   results['spec-lint'] = lint({ root, tree, changes: [...activeChangeNames(tree), ...archivedTouched] });
   results['spec-scope'] = scope({ touched, labels: prLabels(event) });
 
+  // The base is the head itself in an event that is not a PR (push): there is no PR to judge.
+  const scopeOn = acceptanceScopeMode !== 'off';
+  const isPr = git(root, ['rev-parse', base]) !== git(root, ['rev-parse', head]);
+  const unfit = scopeOn && isPr ? scopePreconditions({ base, bases, paths }) : [];
+  if (unfit.length > 0) results[SCOPE_CHECK] = unfit;
+
   if (touched.length !== 1) {
     if (touched.length === 0) process.stdout.write('spec-check: no OpenSpec change in this PR; integrity and conformance do not apply.\n');
+    if (scopeOn) process.stdout.write(`spec-check: acceptance scope (${acceptanceScopeMode}) did not run: ${isPr ? `it needs exactly one OpenSpec change in the PR, and this one has ${touched.length}` : 'this event has no PR (sem PR), the base is the head itself'}.\n`);
     return results;
   }
 
@@ -105,6 +126,8 @@ export function check({ root = '.', base, head = 'HEAD', event = null, phpunit =
   const { lockCommit, violations } = integrity({ root, base, head, change: name });
   results['spec-integrity'] = violations;
   if (phpunit && lockCommit) results['spec-integrity'].push(...redAtLock({ root, lockCommit, change: name, phpunit, prepare }));
+
+  if (scopeOn && bases.length === 1) results[SCOPE_CHECK] = [...unfit, ...acceptanceScope({ root, base, mergeBase: bases[0], head, change: name, lockCommit })];
 
   if (noTests) {
     process.stdout.write(`spec-check: ${name}: red-at-lock and conformance are measured outside the CI (--no-tests); the lock hashes were checked.\n`);
@@ -127,13 +150,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const args = parseArgs(argv, {
       root: { default: '.' }, base: {}, head: { default: 'HEAD' }, event: { default: process.env.GITHUB_EVENT_PATH ?? null },
       phpunit: {}, 'no-tests': { flag: true }, prepare: {}, openspec: { default: 'bin/openspec' }, out: { default: 'build/spec/conformance.json' },
+      'acceptance-scope': { default: 'off' },
     });
     if (!args.base) throw new UsageError('--base is required');
-    const results = check({ ...args, noTests: Boolean(args['no-tests']) });
+    const mode = args['acceptance-scope'];
+    // Every git below, integrity included, reads the objects GitHub delivered.
+    if (mode !== 'off') process.env.GIT_NO_REPLACE_OBJECTS = '1';
+    const results = check({ ...args, noTests: Boolean(args['no-tests']), acceptanceScopeMode: mode });
     const all = [];
     for (const [name, violations] of Object.entries(results)) {
-      printViolations(name, violations);
-      all.push(...violations);
+      const warning = name === SCOPE_CHECK && mode === 'warn';
+      printViolations(name, violations, { warning });
+      if (!warning) all.push(...violations);
     }
     return all;
   });
