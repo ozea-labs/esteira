@@ -15,9 +15,11 @@ name: esteira-spec
 # O SHA da esteira vem da linha `uses:` do arquivo de chamada, como no php-app.yml.
 #
 # Escopo das pastas de aceite (entrada `acceptance-scope`): o PR de uma change não mexe em teste de aceite de outra.
-#   off      padrão: a conferência não roda e a saída é a de antes;
+#   off      padrão: a conferência nova não roda;
 #   warn     a violação sai como aviso e anotação no PR, e o job passa;
 #   enforce  a violação reprova.
+# Em qualquer modo, inclusive off, a integridade ficou mais estrita em trava recriada (LOCK_RECREATED) e em nomes com
+# acento. Os casos estão no README.
 # Para ligar, o consumidor acrescenta à chamada:
 #
 #       with:
@@ -25,7 +27,8 @@ name: esteira-spec
 #
 # Teste de outra change só muda pela trava ou pelo registro de conciliação (acceptance-reconciliation.json na pasta
 # da change). O registro é escrito na máquina do agente: a CI confere o formato e os hashes, não prova quem o escreveu.
-# Formato e limites no README, em "Escopo das pastas de aceite".
+# Formato e limites no README, em "Escopo das pastas de aceite". Leia antes "Antes de ligar o `enforce`": ele depende da
+# proteção da branch base, de "rebase merging" desligado, da branch atualizada com a base e dos eventos que o fluxo escuta.
 
 on:
   workflow_call:

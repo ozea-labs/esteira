@@ -189,7 +189,7 @@ Regra: o PR de uma change não mexe em teste de aceite de outra. A entrada `acce
 
 | Modo | Efeito |
 |---|---|
-| `off` (padrão) | Não roda, e a saída é a mesma de antes. Subir o SHA da esteira não muda nada para o consumidor |
+| `off` (padrão) | A conferência nova não roda. A integridade ficou mais estrita em trava recriada e em nomes com acento (abaixo) |
 | `warn` | Cada violação sai no log e como anotação de aviso no PR, e o job passa |
 | `enforce` | A violação reprova o job |
 
@@ -202,6 +202,16 @@ Regra: o PR de uma change não mexe em teste de aceite de outra. A entrada `acce
 Outro valor, inclusive vazio, é erro de uso e reprova. Na linha de comando:
 `check.mjs --acceptance-scope off|warn|enforce`, com `--base` em SHA completo, ou o segundo argumento do
 `gate/spec-node.sh`. O `php-app.yml` não tem a entrada.
+
+**O que muda ao subir o SHA da esteira, em qualquer modo, inclusive `off`** (vale também para o `php-app.yml`, que usa a
+mesma integridade):
+
+- mais de um commit do PR criando a trava da change reprova com `LOCK_RECREATED`;
+- nome de arquivo ou de change com acento passa a ser lido direito. Um teste próprio com acento no nome deixa de dar um
+  `LOCK_INCOMPLETE` falso. Um PR que edita arquivo com acento dentro de uma change arquivada passa a ser tratado como
+  em qualquer outro arquivo dela: reprova, como já reprovava sem acento;
+- nome com quebra de linha sai numa linha só;
+- com várias bases de merge, some da saída de erro o aviso `multiple merge bases` do git.
 
 A integridade olha commit por commit depois da trava, e só os caminhos da própria change; o que muda dentro de um
 commit de merge ela não vê. Esta conferência olha a **diferença líquida** entre o ancestral comum (`git merge-base` do
@@ -262,12 +272,27 @@ libera arquivo novo nem o que fica na pasta-mãe, comum a todas as changes. Camp
 - A integridade reprova a trava criada mais de uma vez no histórico do PR (`LOCK_RECREATED`), mesmo escondida por
   `git merge -s ours`. **Reescrever a branch com force-push, ou recomeçar com outra branch ou outro nome de change,
   continua possível**: a trava antiga some ou deixa de ser a da change entregue. Só fecha quando o SHA da trava for
-  registrado fora do alcance do agente.
-- Depende dos eventos que o fluxo do consumidor escuta. Sem `edited` em `pull_request.types`, um PR aberto contra outra
-  branch e depois apontado para a base mantém o check verde, medido contra a base antiga. Sem `labeled`, a etiqueta
-  `fabrica`, posta 1 a 2 segundos depois de criar o PR, pode não ser vista, e o PR sem change não é cobrado por ela.
+  registrado fora do alcance do agente. Repetir o truque do `merge -s ours` com outro nome de change não é pego.
+- **A trava libera mais que o registro.** Arquivo da pasta-mãe, arquivo novo em pasta de outro ticket e `.gitattributes`
+  passam se estiverem em `lock.files`.
 - O modo está no arquivo de chamada, que é o do próprio PR: quem pode mudar `.github/workflows` pode desligá-lo.
 - `working-directory` diferente da raiz do repositório: os checks de PR não acham a change, e a conferência não roda.
+
+### Antes de ligar o `enforce`
+
+O `enforce` só vale o que o repositório do consumidor garante em volta dele. Antes de ligar:
+
+- **A branch base exige PR e o check no GitHub.** Sem isso, o `enforce` fica vermelho e não impede o merge.
+- **"Rebase merging" desligado no repositório.** Com "Rebase and merge", o GitHub descarta os commits de merge do PR. Um PR
+  que enfraquece o teste de outro ticket num commit e o restaura dentro de um commit de merge passa verde, porque a
+  diferença líquida é vazia, e o rebase leva só o enfraquecimento. O squash não tem esse problema.
+- **Branch atualizada com a base antes do merge** ("Require branches to be up to date before merging"). Se a base muda um
+  teste e depois desfaz, um PR que copiou a versão do meio passa verde contra a base daquele momento e, mesclado depois do
+  revert, leva essa versão de volta.
+- **O PR sem pasta de change não é conferido.** Fica para o próximo PR da esteira.
+- **O fluxo do consumidor escuta a troca da base do PR** (`edited` em `pull_request.types`). Sem isso, um PR aberto contra
+  outra branch e depois apontado para a base mantém o check verde, medido contra a base antiga. Se depender da etiqueta
+  `fabrica`, ele escuta também `labeled`: a etiqueta entra 1 a 2 segundos depois da criação do PR.
 
 ## Atualizar a esteira
 
