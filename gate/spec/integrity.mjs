@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { lockHasTests, lockedFiles } from './lock.mjs';
 import { runAcceptance } from './lib/phpunit.mjs';
 import { CHANGES_DIR, LOCK_FILE, acceptanceSuitesFor, deltaScenarios, git, gitTree, inAcceptanceDir, loadChange, locateChange, sha256 } from './lib/repo.mjs';
-import { UsageError, parseArgs, printViolations, runCli, violation } from './lib/report.mjs';
+import { UsageError, parseArgs, printViolations, printable, runCli, violation } from './lib/report.mjs';
 
 /** Archived counterpart of an active-change path, or null. */
 function archivedPath(path, change) {
@@ -52,17 +52,45 @@ export function phpunitSuites(tree, change) {
   return suites;
 }
 
-export function findLockCommit(root, base, head, change) {
-  const out = git(root, ['log', '--reverse', '--diff-filter=A', '--format=%H', `${base}..${head}`, '--', `${CHANGES_DIR}/${change}/${LOCK_FILE}`]);
-  return out.split('\n').filter(Boolean)[0] ?? null;
+/**
+ * Commits of base..head that create the lock: [{ sha, merge }], oldest first.
+ * --full-history: git would otherwise drop the side of a merge that did not
+ * survive, and `merge -s ours` would hide a first lock behind a second one.
+ * (git 2.43 already turns this off with -m; the option says it outright.)
+ * -m also lists every merge that brings the lock from one parent (merging the
+ * base after the lock); only a commit where no parent has the file creates it.
+ */
+export function lockCreations(root, base, head, change) {
+  const path = `${CHANGES_DIR}/${change}/${LOCK_FILE}`;
+  const has = (rev) => git(root, ['ls-tree', '-z', '--name-only', rev, '--', path]) !== '';
+  const out = git(root, ['--literal-pathspecs', 'log', '--full-history', '-m', '--reverse', '--diff-filter=A', '--format=%H %P', `${base}..${head}`, '--', path]);
+  return [...new Set(out.split('\n').filter(Boolean))]
+    .map((line) => line.split(' '))
+    .filter(([, ...parents]) => !parents.some(has))
+    .map(([sha, ...parents]) => ({ sha, merge: parents.length > 1 }));
 }
 
-export function integrity({ root = '.', base, head, change }) {
+/** The lock commit: the first ordinary commit that creates the lock, or null. */
+export function findLockCommit(root, base, head, change) {
+  return lockCreations(root, base, head, change).find((c) => !c.merge)?.sha ?? null;
+}
+
+export function integrity(options) {
+  const { lockCommit, violations } = lockedState(options);
+  return { lockCommit, violations: violations.map(printable) };
+}
+
+function lockedState({ root = '.', base, head, change }) {
   const out = [];
   const lockPath = `${CHANGES_DIR}/${change}/${LOCK_FILE}`;
-  const lockCommit = findLockCommit(root, base, head, change);
+  const creations = lockCreations(root, base, head, change);
+  const lockCommit = creations.find((c) => !c.merge)?.sha ?? null;
   if (!lockCommit) {
     return { lockCommit: null, violations: [violation('LOCK_MISSING', `no commit in ${base}..${head} adds ${lockPath}`, lockPath)] };
+  }
+
+  if (creations.length > 1) {
+    out.push(violation('LOCK_RECREATED', `${creations.length} commits create ${lockPath} (${creations.map((c) => c.sha.slice(0, 8)).join(', ')}); a lock is written once`, lockPath));
   }
 
   const atLock = gitTree(root, lockCommit);
@@ -70,13 +98,13 @@ export function integrity({ root = '.', base, head, change }) {
   try {
     suites = acceptanceSuitesFor(atLock, change);
   } catch (error) {
-    return { lockCommit, violations: [violation('PROJECT_INVALID', error.message)] };
+    return { lockCommit, violations: [...out, violation('PROJECT_INVALID', error.message)] };
   }
   let lock;
   try {
     lock = JSON.parse(atLock.read(lockPath).toString('utf8'));
   } catch (error) {
-    return { lockCommit, violations: [violation('LOCK_INVALID', `cannot parse ${lockPath}: ${error.message}`, lockPath)] };
+    return { lockCommit, violations: [...out, violation('LOCK_INVALID', `cannot parse ${lockPath}: ${error.message}`, lockPath)] };
   }
   const locked = lock.files ?? {};
   const extra = new Set(Object.keys(locked).filter((f) => !protectedPath(f, change, new Set(), suites)));
@@ -96,9 +124,11 @@ export function integrity({ root = '.', base, head, change }) {
   // 2. Nothing protected changes after the lock commit, except the archive move.
   const commits = git(root, ['rev-list', '--reverse', `${lockCommit}..${head}`]).split('\n').filter(Boolean);
   for (const c of commits) {
-    const diff = git(root, ['diff-tree', '-r', '-M', '--name-status', '--no-commit-id', c]).split('\n').filter(Boolean);
-    for (const line of diff) {
-      const [status, from, to] = line.split('\t');
+    const fields = git(root, ['diff-tree', '-r', '-M', '--name-status', '-z', '--no-commit-id', c]).split('\0');
+    for (let i = 0; i + 1 < fields.length; ) {
+      const [status, from] = fields.slice(i, i + 2);
+      const to = /^[RC]/.test(status) ? fields[i + 2] : undefined;
+      i += to === undefined ? 2 : 3;
       if (status === 'R100' && isArchiveMove(from, to, change)) continue;
       const touched = [from, to].filter(Boolean).filter((p) => protectedPath(p, change, extra, suites));
       for (const p of touched) {

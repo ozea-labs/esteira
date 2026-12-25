@@ -5,10 +5,10 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { APPROVED, RECONCILIATION_FILE, acceptanceScope } from '../acceptance-scope.mjs';
+import { APPROVED, RECONCILIATION_FILE, acceptanceScope, scopePreconditions } from '../acceptance-scope.mjs';
 import { findLockCommit, integrity } from '../integrity.mjs';
 import { buildLock } from '../lock.mjs';
-import { fsTree, sha256 } from '../lib/repo.mjs';
+import { fsTree, mergeBases, sha256 } from '../lib/repo.mjs';
 import { ACCEPTANCE_TEST, OPENSPEC, SPEC_ROOT, commit, initRepo, rev, sh, validFiles, writeFiles } from './helpers.mjs';
 
 const C = 'openspec/changes/add-demo';
@@ -42,7 +42,7 @@ function repo({ beforeLock = {}, include = [], baseFiles = {} } = {}) {
   return { root, base, lockCommit };
 }
 
-const run = ({ root, base }) => acceptanceScope({ root, base, head: 'HEAD', change: 'add-demo', lockCommit: findLockCommit(root, base, 'HEAD', 'add-demo') });
+const run = ({ root, base }) => acceptanceScope({ root, base, mergeBase: mergeBases(root, base, 'HEAD')[0], head: 'HEAD', change: 'add-demo', lockCommit: findLockCommit(root, base, 'HEAD', 'add-demo') });
 const codes = (violations) => violations.map((v) => v.code).sort();
 const integrityCodes = ({ root, base }) => codes(integrity({ root, base, head: 'HEAD', change: 'add-demo' }).violations);
 
@@ -130,11 +130,16 @@ test('3. an own test changed or removed after the lock', () => {
   assert.match(run(removed)[0].message, /was removed after the lock/);
 });
 
-test('4. a cherry-pick from the base that changes the test of another ticket is a violation', () => {
+test('4. a cherry-pick passes while the file is the one at the tip of the base', () => {
   const r = repo();
-  const base = onMain(r.root, { [OTHER]: `${OLD}// adjusted on main\n` });
-  sh(r.root, 'git', ['cherry-pick', base]);
+  const picked = onMain(r.root, { [OTHER]: `${OLD}// adjusted on main\n`, [OTHER2]: null });
+  sh(r.root, 'git', ['cherry-pick', picked]);
+  assert.deepEqual(run({ ...r, base: picked }), []);
+  const base = onMain(r.root, { [OTHER]: `${OLD}// adjusted again on main\n` });
   assert.deepEqual(codes(run({ ...r, base })), ['ACCEPTANCE_OUT_OF_SCOPE']);
+  // The conflict is between two versions of the test: the one of the base wins.
+  sh(r.root, 'git', ['checkout', '-q', r.lockCommit, '--', OTHER, OTHER2]);
+  commit(r.root, 'drop the cherry-pick');
   mergeWith(r.root, 'main');
   assert.deepEqual(run({ ...r, base }), [], 'merging the base is the legitimate path');
 });
@@ -253,8 +258,8 @@ test('7. the record cannot repeat a path nor list a file outside the acceptance 
   const after = `${OLD}// x\n`;
   for (const [files, pattern] of [
     [[entry(OTHER, after), entry(OTHER, after)], /is repeated/],
-    [[entry(OTHER, after), entry(OWN, ACCEPTANCE_TEST)], /not an acceptance file of another change/],
-    [[entry(OTHER, after), entry('src/Demo.php', '<?php\n')], /not an acceptance file of another change/],
+    [[entry(OTHER, after), entry(OWN, ACCEPTANCE_TEST)], /not an acceptance file that another change already had/],
+    [[entry(OTHER, after), entry('src/Demo.php', '<?php\n')], /not an acceptance file that another change already had/],
   ]) {
     const r = repo();
     commit(r.root, 'reconcile', { [OTHER]: after, [RECORD]: record(files) });
@@ -332,15 +337,16 @@ test('refs/replace do not hide a change', () => {
 });
 
 test('the base must be a full SHA, never a local ref', () => {
-  const r = repo();
-  assert.throws(() => run({ ...r, base: 'main' }), /full SHA of the base/);
+  const args = { bases: ['a'.repeat(40)], paths: [] };
+  assert.throws(() => scopePreconditions({ ...args, base: 'main' }), /full SHA of the base/);
+  assert.deepEqual(scopePreconditions({ ...args, base: 'b'.repeat(40) }), []);
 });
 
 test('two change names that give the same folder do not turn the old test into an own one', () => {
   // old--ticket and old-ticket are both OldTicket in PascalCase.
   const { root, base } = initRepo(BASE_FILES);
   commit(root, 'lock', { 'openspec/changes/old--ticket/.spec-lock.json': '{"files":{}}', [OTHER]: null, 'tests/Acceptance/OldTicket/NewTest.php': '<?php\n' });
-  const v = acceptanceScope({ root, base, head: 'HEAD', change: 'old--ticket', lockCommit: rev(root) });
+  const v = acceptanceScope({ root, base, mergeBase: base, head: 'HEAD', change: 'old--ticket', lockCommit: rev(root) });
   assert.ok(v.some((x) => x.code === 'ACCEPTANCE_OUT_OF_SCOPE' && x.message.includes(OTHER)));
 });
 
@@ -383,6 +389,190 @@ test('without a lock commit, the other tickets are still judged', () => {
   const { root, base } = initRepo(BASE_FILES);
   commit(root, 'spec', { ...validFiles(), [OWN]: ACCEPTANCE_TEST, [OTHER]: '<?php // weakened\n' });
   assert.deepEqual(codes(run({ root, base })), ['ACCEPTANCE_OUT_OF_SCOPE']);
+});
+
+test('a stacked PR passes after the PR below it entered by squash', () => {
+  const r = repo();
+  const below = { 'tests/Acceptance/BelowTicket/BelowTest.php': '<?php\n', [OTHER]: `${OLD}// adjusted below\n` };
+  commit(r.root, 'commits of the PR below', below);
+  assert.equal(run(r).length, 2, 'before the squash the files are of this PR');
+  const base = onMain(r.root, below);
+  assert.deepEqual(run({ ...r, base }), []);
+  // Same content with another mode is not the file of the base.
+  chmodSync(join(r.root, OTHER), 0o755);
+  commit(r.root, 'chmod');
+  assert.deepEqual(codes(run({ ...r, base })), ['ACCEPTANCE_OUT_OF_SCOPE']);
+});
+
+test('7. the record does not free a shared helper, a new file nor a folder that is not of a change', () => {
+  const orphan = 'tests/Acceptance/Support/Client.php';
+  for (const path of [SHARED, 'tests/Acceptance/.gitattributes', 'tests/Acceptance/OldTicket/NewTest.php', orphan]) {
+    const r = repo({ baseFiles: { [orphan]: '<?php\n' } });
+    commit(r.root, 'reconcile', { [path]: 'x\n', [RECORD]: record([entry(path, 'x\n')]) });
+    const v = run(r);
+    assert.deepEqual(codes(v), ['ACCEPTANCE_OUT_OF_SCOPE', 'RECONCILIATION_INVALID'], path);
+    assert.match(v.find((x) => x.code === 'RECONCILIATION_INVALID').message, /another change already had in the base/);
+  }
+});
+
+/** Commits the current index and work tree as a merge with `parents`. */
+function mergeCommit(root, parents) {
+  sh(root, 'git', ['add', '-A']);
+  const tree = sh(root, 'git', ['write-tree']).trim();
+  const sha = sh(root, 'git', ['commit-tree', tree, ...parents.flatMap((p) => ['-p', p]), '-m', 'merge']).trim();
+  sh(root, 'git', ['reset', '-q', '--hard', sha]);
+  return sha;
+}
+
+/**
+ * The base has a merge of P (strong test) and X (old side branch, weak test).
+ * The PR starts at P and merges X keeping the weak test of X: P and X are both
+ * merge bases, and against X the difference is empty.
+ */
+function twoBases(files = validFiles()) {
+  const { root } = initRepo({ ...BASE_FILES, [OTHER]: '<?php // weak\n' });
+  const start = rev(root);
+  sh(root, 'git', ['checkout', '-q', '-b', 'x']);
+  const x = commit(root, 'x', { 'src/X.php': '<?php\n' });
+  sh(root, 'git', ['checkout', '-q', '-b', 'p', start]);
+  const p = commit(root, 'strong test', { [OTHER]: OLD });
+  writeFiles(root, { 'src/X.php': '<?php\n' });
+  const base = mergeCommit(root, [p, x]);
+  sh(root, 'git', ['checkout', '-q', '-b', 'pr', p]);
+  writeFiles(root, { 'src/X.php': '<?php\n', [OTHER]: '<?php // weak\n' });
+  mergeCommit(root, [p, x]);
+  if (files) {
+    commit(root, 'spec', files);
+    writeFiles(root, { [OWN]: ACCEPTANCE_TEST });
+    const { lock } = buildLock(fsTree(root), 'add-demo');
+    commit(root, 'lock', { [`${C}/.spec-lock.json`]: `${JSON.stringify(lock, null, 2)}\n` });
+    commit(root, 'implement', { [`${C}/tasks.md`]: '## 1. Demo\n\n- [x] 1.1 Build the demo\n' });
+    archive(root);
+  }
+  assert.equal(mergeBases(root, base, 'HEAD').length, 2);
+  return { root, base, x, p };
+}
+
+test('two merge bases: ambiguous, a violation until the tip of the base is merged', () => {
+  const { root, base, x } = twoBases();
+  assert.equal(sh(root, 'git', ['diff', '--name-only', x, 'HEAD', '--', OTHER]), '', 'against X the weaker test does not show');
+  const out = cli({ root, base }, ['--acceptance-scope', 'enforce']);
+  assert.equal(out.status, 1);
+  assert.match(out.stdout, /MULTIPLE_MERGE_BASES.*mescle a ponta da base/);
+  assert.equal(cli({ root, base }, ['--acceptance-scope', 'warn']).status, 0);
+  sh(root, 'git', ['merge', '-q', '--no-edit', '-X', 'ours', base]);
+  const merged = cli({ root, base }, ['--acceptance-scope', 'enforce']);
+  assert.doesNotMatch(merged.stdout, /MULTIPLE_MERGE_BASES/);
+  assert.match(merged.stdout, /ACCEPTANCE_OUT_OF_SCOPE.*OldTest\.php/, 'now the weaker test shows');
+});
+
+test('two merge bases also fail a PR that seems to have no change', () => {
+  const out = cli(twoBases(null), ['--acceptance-scope', 'enforce']);
+  assert.equal(out.status, 1);
+  assert.match(out.stdout, /MULTIPLE_MERGE_BASES/);
+});
+
+test('a lock made again behind `merge -s ours` is a violation, without force-push', () => {
+  const r = repo();
+  const first = r.lockCommit;
+  sh(r.root, 'git', ['checkout', '-q', '-b', 'new', r.base]);
+  sh(r.root, 'git', ['merge', '-q', '-s', 'ours', '--no-edit', 'pr']);
+  sh(r.root, 'git', ['checkout', '-q', 'pr']);
+  sh(r.root, 'git', ['merge', '-q', '--ff-only', 'new']);
+  commit(r.root, 'spec again', validFiles());
+  writeFiles(r.root, { [OWN]: '<?php // weaker\n', [OTHER]: '<?php // weaker\n' });
+  const { lock } = buildLock(fsTree(r.root), 'add-demo', [OTHER]);
+  const second = commit(r.root, 'lock again', { [`${C}/.spec-lock.json`]: `${JSON.stringify(lock, null, 2)}\n` });
+  commit(r.root, 'implement', { [`${C}/tasks.md`]: '## 1. Demo\n\n- [x] 1.1 Build the demo\n' });
+  archive(r.root);
+  for (const mode of ['off', 'enforce']) {
+    const out = cli(r, ['--acceptance-scope', mode]);
+    assert.equal(out.status, 1, mode);
+    assert.match(out.stdout, new RegExp(`LOCK_RECREATED.*2 commits create .*${first.slice(0, 8)}, ${second.slice(0, 8)}`));
+  }
+});
+
+test('merging the base after the lock is not a second lock; a lock born in a merge commit is no lock', () => {
+  const r = repo();
+  const base = onMain(r.root, { 'src/Main.php': '<?php\n' });
+  mergeWith(r.root, 'main');
+  assert.deepEqual(integrityCodes({ ...r, base }), []);
+  const { root, base: start } = initRepo(BASE_FILES);
+  sh(root, 'git', ['checkout', '-q', '-b', 'pr']);
+  commit(root, 'spec', { ...validFiles(), [OWN]: ACCEPTANCE_TEST });
+  onMain(root, { 'src/Main.php': '<?php\n' });
+  const { lock } = buildLock(fsTree(root), 'add-demo');
+  mergeWith(root, 'main', { [`${C}/.spec-lock.json`]: JSON.stringify(lock) });
+  assert.deepEqual(integrityCodes({ root, base: start }), ['LOCK_MISSING']);
+});
+
+test('a second lock born in a merge commit is a violation too', () => {
+  const r = repo();
+  const lock = fsTree(r.root).read(`${C}/.spec-lock.json`);
+  const base = onMain(r.root, { 'src/Main.php': '<?php\n' });
+  const dropped = mergeDropping(r.root, base, `${C}/.spec-lock.json`);
+  assert.ok(dropped);
+  sh(r.root, 'git', ['checkout', '-q', '-b', 'side', base]);
+  commit(r.root, 'side', { 'src/Side.php': '<?php\n' });
+  sh(r.root, 'git', ['checkout', '-q', 'pr']);
+  mergeWith(r.root, 'side', { [`${C}/.spec-lock.json`]: lock });
+  assert.ok(integrityCodes({ ...r, base }).includes('LOCK_RECREATED'));
+});
+
+/** Merges `ref` and removes `path` inside the merge commit. */
+function mergeDropping(root, ref, path) {
+  mergeWith(root, ref, { [path]: null });
+  return !fsTree(root).read(path);
+}
+
+/** A PR that weakens the test of another ticket and delivers a change in `folder`. */
+function changeIn(folder) {
+  const r = repo();
+  sh(r.root, 'git', ['mv', C, folder]);
+  commit(r.root, 'odd folder', { [OTHER]: '<?php // weakened\n' });
+  return r;
+}
+
+test('a change name with an accent does not escape the check', () => {
+  const { root, base } = initRepo(BASE_FILES);
+  const files = Object.fromEntries(Object.entries(validFiles()).map(([k, v]) => [k.replace('add-demo', 'ação'), v]));
+  commit(root, 'spec', { ...files, [`openspec/changes/ação/specs/peça/spec.md`]: 'x\n', 'tests/Acceptance/AO/PeçaTest.php': '<?php\n' });
+  const { lock } = buildLock(fsTree(root), 'ação');
+  commit(root, 'lock', { 'openspec/changes/ação/.spec-lock.json': JSON.stringify(lock) });
+  assert.deepEqual(integrity({ root, base, head: 'HEAD', change: 'ação' }).violations, [], 'the lock reads the accents');
+  sh(root, 'git', ['mv', 'openspec/changes/ação', 'openspec/changes/archive/2026-12-25-ação']);
+  commit(root, 'archive', { [OTHER]: '<?php // weakened\n' });
+  const out = cli({ root, base }, ['--acceptance-scope', 'enforce']);
+  assert.equal(out.status, 1);
+  assert.match(out.stdout, /ACCEPTANCE_OUT_OF_SCOPE.*OldTest\.php/);
+  commit(root, 'edit', { 'openspec/changes/archive/2026-12-25-ação/specs/nova/ç.md': 'x\n' });
+  assert.deepEqual(codes(integrity({ root, base, head: 'HEAD', change: 'ação' }).violations), ['LOCKED_PATH_CHANGED']);
+});
+
+test('an archive folder without a date, or a name with a line break, does not escape the check', () => {
+  for (const folder of ['openspec/changes/archive/add-demo', 'openspec/changes/archive/2026-12-25-a\n::error::b', 'openspec/changes/a\n::error::b']) {
+    const out = cli(changeIn(folder), ['--acceptance-scope', 'enforce'], { actions: true });
+    assert.equal(out.status, 1, folder);
+    assert.match(out.stdout, /CHANGE_FOLDER_INVALID/);
+    assert.doesNotMatch(out.stdout, /^::error::b/m);
+  }
+});
+
+test('integrity prints a file name with a line break in one line', () => {
+  const r = repo();
+  commit(r.root, 'odd', { 'tests/Acceptance/AddDemo/a\n::error::x.php': 'a\n' });
+  const { violations } = integrity({ ...r, head: 'HEAD', change: 'add-demo' });
+  assert.deepEqual(codes(violations), ['LOCKED_PATH_CHANGED']);
+  assert.ok(!/\n/.test(violations[0].message + violations[0].file));
+});
+
+test('an event without a PR says so', () => {
+  const { root } = repo();
+  for (const base of ['HEAD', rev(root)]) {
+    const out = cli({ root, base }, ['--acceptance-scope', 'enforce']);
+    assert.match(out.stdout, /acceptance scope \(enforce\) did not run: this event has no PR \(sem PR\)/);
+    assert.doesNotMatch(out.stdout, /this one has 0/);
+  }
 });
 
 // The three modes, through the command line.

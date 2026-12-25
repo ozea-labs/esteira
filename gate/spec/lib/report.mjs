@@ -5,6 +5,15 @@ export function violation(code, message, file = null, line = null) {
   return { code, message, file, line };
 }
 
+/**
+ * A file name or a JSON error may carry line breaks, and a line that starts
+ * with `::` is a command for the Actions runner.
+ */
+export function printable(v) {
+  const clean = (s) => s.replace(/[\x00-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+  return { ...v, message: clean(v.message), file: v.file && clean(v.file) };
+}
+
 export class UsageError extends Error {}
 
 export function parseArgs(argv, spec) {

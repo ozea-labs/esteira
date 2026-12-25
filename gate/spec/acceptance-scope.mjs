@@ -7,8 +7,9 @@
 // In that difference a PR may change only:
 //   (a) the folders of its own change, identical at HEAD to the lock commit;
 //   (b) a file of another change listed in the lock, with the locked hash;
-//   (c) a file of another change listed in the reconciliation record of the
-//       change (acceptance-reconciliation.json), with the hash at HEAD:
+//   (c) a file of another change, already in the base, listed in the
+//       reconciliation record of the change (acceptance-reconciliation.json),
+//       with the hash at HEAD:
 //
 //   {
 //     "version": 1,
@@ -21,11 +22,13 @@
 //
 // The record is written on the agent's machine, after the lock. The CI cannot
 // prove who wrote it: it keeps the PR consistent and the change visible.
+// A file identical at HEAD to the tip of the base is no change of the PR
+// (stacked PR squashed below, cherry-pick of what the base already has).
 // (b) and (c) cover content, never a removal, a symbolic link or a new mode.
 
 import { ARCHIVE_DIR, CHANGES_DIR, LOCK_FILE, changeOfPath, git, inAcceptanceDir, sha256 } from './lib/repo.mjs';
 import { acceptanceSuites, loadProject, suiteDir } from './lib/project.mjs';
-import { UsageError, violation } from './lib/report.mjs';
+import { UsageError, printable, violation } from './lib/report.mjs';
 
 export const SCOPE_MODES = ['off', 'warn', 'enforce'];
 export const RECONCILIATION_FILE = 'acceptance-reconciliation.json';
@@ -69,6 +72,27 @@ function netDiff(root, base, head) {
   return out;
 }
 
+/**
+ * What must hold before any answer about the scope is worth something. `bases`
+ * are the merge bases and `paths` the files of the PR.
+ */
+export function scopePreconditions({ base, bases, paths }) {
+  // A name such as "main" is a local ref, which the PR's machine controls.
+  if (!FULL_SHA.test(base)) throw new UsageError(`the acceptance scope needs the full SHA of the base, not "${base}"`);
+  const out = [];
+  // With two merge bases git picks one, and the branch chooses which.
+  if (bases.length > 1) {
+    out.push(violation('MULTIPLE_MERGE_BASES', `the branch and the base have ${bases.length} merge bases (${bases.map((b) => b.slice(0, 8)).join(', ')}), so the difference is ambiguous: merge the tip of the base (${base.slice(0, 8)}) into the branch (mescle a ponta da base)`));
+  }
+  // A folder the check cannot name would leave the PR looking like one without a change.
+  const undated = (p) => p.startsWith(`${ARCHIVE_DIR}/`) && p.slice(ARCHIVE_DIR.length + 1).includes('/') && changeOfPath(p) === null;
+  const unprintable = (p) => p.startsWith(`${CHANGES_DIR}/`) && /[\x00-\x1f\x7f]/.test(p);
+  for (const p of paths.filter((x) => undated(x) || unprintable(x))) {
+    out.push(violation('CHANGE_FOLDER_INVALID', `${p} is in a change folder without a valid name (an archived one is YYYY-MM-DD-<change>)`, p));
+  }
+  return out.map(printable);
+}
+
 const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
@@ -110,7 +134,7 @@ function changeFile(entries, change, file) {
 }
 
 /** Reads the reconciliation record: { path, files: Map path -> sha256, violations }. */
-function loadReconciliation(head, change, { inArea, isOwn }) {
+function loadReconciliation(head, change, { isReconcilable }) {
   const path = changeFile(head.entries, change, RECONCILIATION_FILE);
   const files = new Map();
   const out = [];
@@ -135,7 +159,7 @@ function loadReconciliation(head, change, { inArea, isOwn }) {
     const problem =
       (typeof file !== 'string' && 'path must be a string') ||
       (seen.has(file) && `${file} is repeated`) ||
-      ((!inArea(file) || isOwn(file)) && `${file} is not an acceptance file of another change`) ||
+      (!isReconcilable(file) && `${file} is not an acceptance file that another change already had in the base`) ||
       ((typeof reason !== 'string' || !reason.trim()) && 'reason must be a non-empty text') ||
       (verdict !== APPROVED && `verdict must be "${APPROVED}"`) ||
       ((typeof hash !== 'string' || !HASH.test(hash)) && 'sha256 must have 64 lowercase hex digits');
@@ -154,19 +178,14 @@ function loadReconciliation(head, change, { inArea, isOwn }) {
 
 const sameEntry = (a, b) => a?.mode === b?.mode && a?.oid === b?.oid;
 
-// A file name or a JSON error may carry line breaks, and a line that starts
-// with `::` is a command for the Actions runner.
-const printable = (s) => s.replace(/[\x00-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
-
 /**
- * Violations of the acceptance scope of `change` in base..head. `lockCommit`
+ * Violations of the acceptance scope of `change` between `mergeBase` (the only
+ * one, see scopePreconditions) and `head`; `base` is the tip. `lockCommit`
  * comes from integrity(); without it integrity already fails, and only the
  * files of other changes are judged here, with no lock to allow them.
  */
-export function acceptanceScope({ root = '.', base, head, change, lockCommit = null }) {
-  // A name such as "main" is a local ref, which the PR's machine controls.
-  if (!FULL_SHA.test(base)) throw new UsageError(`the acceptance scope needs the full SHA of the base, not "${base}"`);
-  const mergeBase = realGit(root, ['merge-base', base, head]).trim();
+export function acceptanceScope({ root = '.', base, mergeBase, head, change, lockCommit = null }) {
+  const atTip = snapshot(root, base);
   const atBase = snapshot(root, mergeBase);
   const atHead = snapshot(root, head);
   const atLock = lockCommit ? snapshot(root, lockCommit) : null;
@@ -178,7 +197,11 @@ export function acceptanceScope({ root = '.', base, head, change, lockCommit = n
   const ownSuites = acceptanceSuites((atLock ?? atHead).project, change);
   // Two names may give the same {Change} folder: what the base already had is not of this change.
   const isOwn = (path) => inAcceptanceDir(path, ownSuites) && !atBase.entries.has(path);
-  const changes = [...new Set([...atBase.entries.keys(), ...atHead.entries.keys()].map(changeOfPath).filter(Boolean))].sort();
+  const changesAt = (snapshots) => [...new Set(snapshots.flatMap((s) => [...s.entries.keys()]).map(changeOfPath).filter(Boolean))].sort();
+  const changes = changesAt([atBase, atHead]);
+  // The record frees an old test, not a helper shared by every change nor a new file.
+  const oldSuites = changesAt([atBase]).flatMap((c) => acceptanceSuites(atBase.project, c));
+  const isReconcilable = (path) => atBase.entries.has(path) && inAcceptanceDir(path, oldSuites);
 
   const out = [];
 
@@ -203,12 +226,13 @@ export function acceptanceScope({ root = '.', base, head, change, lockCommit = n
   } catch {
     // integrity() already reports LOCK_INVALID; nothing is allowed by it.
   }
-  const record = loadReconciliation(atHead, change, { inArea, isOwn });
+  const record = loadReconciliation(atHead, change, { isReconcilable });
   out.push(...record.violations);
 
   /** Why the current content of `path` is not allowed, or null. */
   const refusal = (path) => {
     const entry = atHead.entries.get(path);
+    if (sameEntry(entry, atTip.entries.get(path))) return null;
     if (!entry) return 'removed or moved away';
     if (!REGULAR.test(entry.mode)) return `not a regular file (mode ${entry.mode})`;
     const hash = sha256(atHead.read(path));
@@ -228,5 +252,5 @@ export function acceptanceScope({ root = '.', base, head, change, lockCommit = n
     const reasons = refused.map(([p, why]) => `${to === null ? '' : `${p} `}belongs to ${ownerOf(p, projects, changes)}, ${why}`).join('; ');
     out.push(violation('ACCEPTANCE_OUT_OF_SCOPE', `${status} ${to === null ? from : `${from} -> ${to}`}: ${reasons}`, path));
   }
-  return out.map((v) => ({ ...v, message: printable(v.message), file: v.file && printable(v.file) }));
+  return out.map(printable);
 }
