@@ -13,6 +13,19 @@ name: esteira-spec
 # Roda gate/spec-node.sh: OpenSpec fixado, skills sem edição, regras do openspec/config.yaml, validate --strict,
 # lint (prefixo do openspec/ozea.json) e, no PR que entrega uma change, escopo, arquivamento e hashes da trava.
 # O SHA da esteira vem da linha `uses:` do arquivo de chamada, como no php-app.yml.
+#
+# Escopo das pastas de aceite (entrada `acceptance-scope`): o PR de uma change não mexe em teste de aceite de outra.
+#   off      padrão: a conferência não roda e a saída é a de antes;
+#   warn     a violação sai como aviso e anotação no PR, e o job passa;
+#   enforce  a violação reprova.
+# Para ligar, o consumidor acrescenta à chamada:
+#
+#       with:
+#         acceptance-scope: warn
+#
+# Teste de outra change só muda pela trava ou pelo registro de conciliação (acceptance-reconciliation.json na pasta
+# da change). O registro é escrito na máquina do agente: a CI confere o formato e os hashes, não prova quem o escreveu.
+# Formato e limites no README, em "Escopo das pastas de aceite".
 
 on:
   workflow_call:
@@ -27,6 +40,11 @@ on:
         required: false
         type: string
         default: .
+      acceptance-scope:
+        description: O PR de uma change não mexe em teste de aceite de outra. off (não roda), warn (avisa) ou enforce (reprova).
+        required: false
+        type: string
+        default: "off"
 
 permissions: {}
 
@@ -82,4 +100,5 @@ jobs:
       - name: Portão de spec (sem testes)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash "$RUNNER_TEMP/esteira/gate/spec-node.sh" "${BASE_SHA:-HEAD}"
+          ACCEPTANCE_SCOPE: ${{ inputs.acceptance-scope }}
+        run: bash "$RUNNER_TEMP/esteira/gate/spec-node.sh" "${BASE_SHA:-HEAD}" "$ACCEPTANCE_SCOPE"

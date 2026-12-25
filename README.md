@@ -43,7 +43,8 @@ daqui fixados por SHA e mantém só a configuração própria.
 - **publish** (só push na branch padrão, depois do `gate`): empurra o mesmo arquivo com `skopeo --preserve-digests`
   nas tags `sha-<40>`, `sha-<7>` e `main`, e falha se o digest publicado for diferente do escaneado.
 
-Nada roda só como aviso. Os limiares moram aqui, não no consumidor.
+Nada roda só como aviso, com uma exceção: o escopo das pastas de aceite do `spec.yml`, que nasce desligado e tem um
+modo `warn` para o consumidor medir antes de reprovar. Os limiares moram aqui, não no consumidor.
 
 ## Como consumir
 
@@ -180,6 +181,76 @@ jobs:
 Roda, sem PHP e sem banco: OpenSpec fixado, skills sem edição, regras do `openspec/config.yaml`, `validate --strict`,
 lint e, no PR que entrega uma change, escopo, arquivamento e os hashes da trava (`check.mjs --no-tests`). Nenhum teste
 roda aqui. O `scripts/esteira.sh` do consumidor lê o SHA desta linha `uses:`.
+
+### Escopo das pastas de aceite (`acceptance-scope`)
+
+Regra: o PR de uma change não mexe em teste de aceite de outra. A entrada `acceptance-scope` liga a conferência
+(`gate/spec/acceptance-scope.mjs`):
+
+| Modo | Efeito |
+|---|---|
+| `off` (padrão) | Não roda, e a saída é a mesma de antes. Subir o SHA da esteira não muda nada para o consumidor |
+| `warn` | Cada violação sai no log e como anotação de aviso no PR, e o job passa |
+| `enforce` | A violação reprova o job |
+
+```yaml
+    uses: ozea-labs/esteira/.github/workflows/spec.yml@<sha> # vX.Y.Z
+    with:
+      acceptance-scope: warn
+```
+
+Outro valor, inclusive vazio, é erro de uso e reprova. Na linha de comando:
+`check.mjs --acceptance-scope off|warn|enforce`, com `--base` em SHA completo, ou o segundo argumento do
+`gate/spec-node.sh`. O `php-app.yml` não tem a entrada.
+
+A integridade olha commit por commit depois da trava, e só os caminhos da própria change; o que muda dentro de um
+commit de merge ela não vê. Esta conferência olha a **diferença líquida** entre o ancestral comum (`git merge-base` do
+SHA base do PR com o head) e o head, nas pastas de aceite de todas as changes e no que é comum a elas (a pasta-mãe).
+As pastas valem pelo `ozea.json` da base, da trava e do head juntos. Só pode mudar:
+
+1. a pasta da própria change, idêntica no head ao commit da trava (nenhum arquivo a mais, a menos ou diferente);
+2. arquivo de outra change que está na trava (`lock.mjs --include`), com o hash da trava;
+3. arquivo de outra change que está no registro de conciliação, com o hash do conteúdo no head.
+
+O resto é violação: `ACCEPTANCE_OUT_OF_SCOPE` (arquivo, status e de qual change é a pasta),
+`ACCEPTANCE_CHANGED_AFTER_LOCK`, `ACCEPTANCE_NOT_A_FILE`, `RECONCILIATION_INVALID` e `RECONCILIATION_HASH_MISMATCH`.
+A trava e o registro liberam conteúdo; apagar ou mover arquivo de outra change, trocá-lo por link simbólico ou mudar o
+modo dele depois da trava é sempre violação.
+
+**Trazer a base para a branch é por merge.** O merge avança o ancestral comum, e o que veio da base sai da diferença.
+Um cherry-pick de commit da base que mexe em teste de outra change é violação: para o git, a mudança é do PR.
+
+**Registro de conciliação.** `openspec/changes/<change>/acceptance-reconciliation.json`, para o passo da fábrica que
+ajusta testes antigos depois do código, com um revisor independente. É escrito depois da trava, que não o protege, e
+o `openspec archive` o leva junto com a pasta da change.
+
+```json
+{
+  "version": 1,
+  "change": "gm-210-operador-sei-bip-foi",
+  "files": [
+    {
+      "path": "api/test/Cases/Acceptance/Gm174OperadorBipoEtiquetaConfiro/PackageCheckApiTest.php",
+      "reason": "O bipe agora devolve o som junto com o resultado.",
+      "verdict": "approved",
+      "sha256": "<sha256 do conteúdo no commit final, 64 dígitos hexadecimais minúsculos>"
+    }
+  ]
+}
+```
+
+Os quatro campos são obrigatórios; `verdict` só aceita `approved`. Cada caminho aparece uma vez e tem de ser um arquivo
+de aceite de outra change que existe no head. Campos a mais são ignorados. O hash é o do conteúdo no git
+(`git show HEAD:<caminho> | sha256sum`), não o da cópia de trabalho.
+
+**Limites, com todas as letras:**
+
+- O registro é escrito na máquina do agente. **A CI não prova quem o escreveu, nem que houve um revisor.** Um agente
+  pode escrever o próprio `approved`. O que o registro dá é consistência (o que mudou é o que está declarado) e a
+  mudança à vista no PR. Vale o mesmo para a lista da trava.
+- PR sem change (só de teste, por exemplo) não passa pela conferência, e a saída diz isso.
+- O modo está no arquivo de chamada, que é o do próprio PR: quem pode mudar `.github/workflows` pode desligá-lo.
+- `working-directory` diferente da raiz do repositório: os checks de PR não acham a change, e a conferência não roda.
 
 ## Atualizar a esteira
 

@@ -4,10 +4,13 @@
 # regras do openspec/config.yaml chegando às instruções, validate --strict, lint da Ozea e, quando o PR entrega uma
 # change, escopo, arquivamento e os hashes da trava (check.mjs --no-tests). Nenhum teste roda aqui.
 # Prefixo do cenário e pastas de aceite vêm do openspec/ozea.json do consumidor.
-# Uso: gate/spec-node.sh [base]   (na raiz do repositório consumidor)
+# Uso: gate/spec-node.sh [base] [escopo]   (na raiz do repositório consumidor)
 #   base: SHA base do PR. Sem base (push), compara com HEAD: só validate e lint se aplicam.
+#   escopo: off (padrão), warn ou enforce. O PR de uma change não mexe em teste de aceite de outra
+#   (gate/spec/acceptance-scope.mjs). Valor vazio é erro, para um typo não desligar a conferência.
 source "$(dirname "$0")/lib.sh"
 base="${1:-HEAD}"
+acceptance_scope="${2-off}"
 openspec="$ESTEIRA_DIR/gate/spec/bin/openspec"
 export OPENSPEC_TELEMETRY=0
 
@@ -31,7 +34,8 @@ node "$ESTEIRA_DIR/gate/spec/config-check.mjs" --root . --openspec "$openspec"
 endstep
 
 step "Validate, lint, escopo, arquivamento e hashes da trava"
-node "$ESTEIRA_DIR/gate/spec/check.mjs" --root . --base "$base" --head HEAD --openspec "$openspec" --no-tests
+node "$ESTEIRA_DIR/gate/spec/check.mjs" --root . --base "$base" --head HEAD --openspec "$openspec" --no-tests \
+  --acceptance-scope "$acceptance_scope"
 endstep
 
 echo "spec: verde (sem testes; vermelho na trava e conformidade medidos fora da CI)"
