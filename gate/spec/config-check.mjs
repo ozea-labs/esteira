@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // spec-config: as regras do openspec/config.yaml do CONSUMIDOR chegam às instruções do OpenSpec fixado,
-// sem aviso de configuração. Substitui, de forma genérica, o teste AC3 que o Receivables rodava contra a
+// sem aviso de configuração. Substitui, de forma genérica, o teste AC3 que o primeiro projeto rodava contra a
 // própria configuração antes da mudança para a esteira (OPS-67 → OPS-89).
 //
 // Monta uma change de exemplo num diretório temporário com a configuração do consumidor e pede ao OpenSpec as

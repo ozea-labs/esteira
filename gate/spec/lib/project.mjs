@@ -11,7 +11,7 @@
 //
 // `{Change}` is the change name in PascalCase, `{change}` the change name as is.
 // `private` is the production code the acceptance-test agent never reads (the
-// factory denies it). Without the file the defaults are the Receivables ones,
+// factory denies it). Without the file the defaults below apply,
 // so a consumer that never had the file keeps its behavior.
 //
 // The file is part of the lock when it exists: a change cannot move its own

@@ -3,7 +3,7 @@
 // agent runs this right before the lock commit. Usage:
 //   node scripts/spec/lock.mjs <change> [--root .] [--include docs/adr/0018-x.md]...
 // The acceptance folders come from openspec/ozea.json (one per suite; the
-// Receivables default is tests/Acceptance/<Change>), and the file itself is
+// default is tests/Acceptance/<Change>), and the file itself is
 // locked when it exists.
 
 import { writeFileSync } from 'node:fs';

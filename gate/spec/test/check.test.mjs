@@ -33,7 +33,7 @@ function fakes() {
 /** The whole factory flow in a temporary repository, archive included. */
 function factoryRepo({ archive = true } = {}) {
   const { root, base } = initRepo({ 'openspec/config.yaml': 'schema: spec-driven\n', 'openspec/specs/.gitkeep': '', 'openspec/changes/archive/.gitkeep': '' });
-  sh(root, 'git', ['checkout', '-q', '-b', 'factory/fp-999']);
+  sh(root, 'git', ['checkout', '-q', '-b', 'factory/ab-999']);
   commit(root, 'propose', validFiles());
   writeFiles(root, { 'tests/Acceptance/AddDemo/DemoTest.php': ACCEPTANCE_TEST });
   const { lock } = buildLock(fsTree(root), 'add-demo');

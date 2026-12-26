@@ -142,7 +142,7 @@ Node 22 onde o PHP roda.
 ## Projeto no OpenSpec: `openspec/ozea.json`
 
 Os checks de spec leem do consumidor o prefixo dos cenários e as pastas dos testes de aceite. Sem o arquivo valem os
-valores do Receivables (`RCV-`, `tests/Acceptance/<Change>`, PHPUnit), então quem não o tem não muda.
+valores padrão (`RCV-`, `tests/Acceptance/<Change>`, PHPUnit), então quem não o tem não muda.
 
 ```json
 {
@@ -270,11 +270,11 @@ o `openspec archive` o leva junto com a pasta da change.
 ```json
 {
   "version": 1,
-  "change": "gm-210-operador-sei-bip-foi",
+  "change": "ab-123-exemplo-de-change",
   "files": [
     {
-      "path": "api/test/Cases/Acceptance/Gm174OperadorBipoEtiquetaConfiro/PackageCheckApiTest.php",
-      "reason": "O bipe agora devolve o som junto com o resultado.",
+      "path": "api/test/Cases/Acceptance/Ab100OutraChange/ExemploApiTest.php",
+      "reason": "A resposta agora traz um campo a mais.",
       "verdict": "approved",
       "sha256": "<sha256 do conteúdo no commit final, 64 dígitos hexadecimais minúsculos>"
     }
@@ -331,6 +331,6 @@ O `enforce` só vale o que o repositório do consumidor garante em volta dele. A
    ```
 2. Merge e tag `vX.Y.Z`.
 3. O Dependabot de cada consumidor abre o PR que troca o SHA no `gate.yml` e regenera o `actions.lock`. O PR abre
-   primeiro no piloto (Receivables); os outros sobem depois que ele fica verde.
+   primeiro no projeto piloto; os outros sobem depois que ele fica verde.
 
 Ferramentas: só versões com pelo menos 7 dias. Digest com `docker buildx imagetools inspect <imagem:tag>`.
