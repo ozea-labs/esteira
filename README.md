@@ -16,7 +16,7 @@ daqui fixados por SHA e mantém só a configuração própria.
 | `gate/spec/` | Checks de spec do OpenSpec (OPS-67) e o OpenSpec fixado |
 | `gate/protected-paths.txt` | Caminhos do portão que um PR de produto não muda (OPS-65). Fonte do check `integrity` e da regra de push |
 | `gate/checks/gate-integrity.mjs` | Check `integrity`: o PR não afrouxa o portão que o julga |
-| `github/` | Rulesets versionados por repositório, `apply-rulesets.sh` e `liberar-portao.sh` (liberação autorizada) |
+| `github/` | Rulesets versionados por perfil (`rulesets/<perfil>/`), `apply-rulesets.sh --pasta <perfil>` e `liberar-portao.sh` (liberação autorizada) |
 | `docs/runbooks/liberar-portao.md` | Como um agente libera, com autorização do dono, uma mudança legítima no portão |
 | `Makefile.include` | Alvo `gate` para o Makefile do consumidor |
 | `fixtures/` | Consumidor de exemplo e casos envenenados do self-test (fora do tarball) |

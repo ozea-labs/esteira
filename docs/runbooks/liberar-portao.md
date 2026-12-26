@@ -68,12 +68,12 @@ Claude Code, não o modelo. Sem ninguém para responder, o comando não roda.
 
 ## Mudar a lista ou os rulesets
 
-A lista (`gate/protected-paths.txt`) e os rulesets (`github/rulesets/<repo>/*.json`) moram na esteira. Mudança
+A lista (`gate/protected-paths.txt`) e os rulesets (`github/rulesets/<perfil>/*.json`) moram na esteira. Mudança
 entra por PR na esteira, com o self-test verde. Depois, com o ok do dono:
 
 ```bash
-bash github/apply-rulesets.sh ozea-labs/<repo> --dry-run
-bash github/apply-rulesets.sh ozea-labs/<repo>
+bash github/apply-rulesets.sh ozea-labs/<repo> --pasta portao-padrao --dry-run
+bash github/apply-rulesets.sh ozea-labs/<repo> --pasta portao-padrao
 ```
 
 O consumidor só passa a usar a lista nova no check `integrity` quando trocar o SHA da esteira. A regra de push usa

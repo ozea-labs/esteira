@@ -82,7 +82,7 @@ branch="${3:?uso: liberar-portao.sh <owner/repo> <sha> <branch>}"
 [[ "$branch" != "main" && "$branch" != "master" ]] || die "a branch precisa ser de PR, não a padrão"
 
 id="$(ruleset_id "$repo")"
-[ -n "$id" ] || die "ruleset $RULESET não existe em $repo: aplique com github/apply-rulesets.sh"
+[ -n "$id" ] || die "ruleset $RULESET não existe em $repo: aplique com github/apply-rulesets.sh $repo --pasta <perfil>"
 ensure_active "$repo" "$id"
 
 mostrar "$repo" "$sha_arg"
