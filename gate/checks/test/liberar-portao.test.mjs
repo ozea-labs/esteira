@@ -233,11 +233,17 @@ test('origin diferente, ausente ou só no push para a liberação e o --mostrar 
   const disguised = sandbox({ url: `https://exemplo.invalid/x@github.com/${REPO}` });
   const seen = run(disguised, ['--mostrar', REPO, disguised.sha]);
   assert.equal(seen.status, 1);
-  assert.match(seen.stderr, /origin = https:\/\/exemplo\.invalid\/\*\*\*@github\.com\/exemplo\/exemplo-app, argumento/, 'o host de verdade aparece');
+  assert.match(seen.stderr, /@github\.com\/exemplo\/exemplo-app \(há um @ depois da primeira barra: o host de verdade é outro/, 'não se passa pelo pedido');
+  // Um segredo com barra, sem usuário: o pedaço antes da barra não aparece como host.
+  for (const token of ['SEG/REDO', 'SEG.X/REDO', 'SEG:1/REDO']) {
+    const box = sandbox({ url: `https://${token}@github.com/exemplo/outro-app` });
+    assert.doesNotMatch(run(box, ['--mostrar', REPO, box.sha]).stderr, /SEG|REDO/);
+  }
   for (const password of ['segredo', 'SE@GREDO', 'SE/GREDO', 'a@SE/GR@EDO']) {
     const box = sandbox({ url: `https://alguem:${password}@github.com/exemplo/outro-app.git` });
     const { stderr } = run(box, ['--mostrar', REPO, box.sha]);
-    assert.match(stderr, /origin = https:\/\/\*\*\*@github\.com\/exemplo\/outro-app\.git,/);
+    const note = password.includes('/') ? ' (há um @ depois da primeira barra: o host de verdade é outro, e está em ***)' : '';
+    assert.ok(stderr.includes(`origin = https://***@github.com/exemplo/outro-app.git${note}, argumento`), stderr);
     assert.doesNotMatch(stderr, /segredo|alguem|GREDO|EDO/);
   }
 });
@@ -332,23 +338,6 @@ test('uma falha passageira na lista, na leitura ou na correção da regra é ten
   }
 });
 
-test('uma API que não responde não prende o script: vira o mesmo aviso', () => {
-  const hung = (state, args) => {
-    const box = sandbox({ state });
-    box.timeout = '0.4';
-    return run(box, args(box));
-  };
-  const push = hung({ hang: 'PUT /rulesets/7 active' }, (b) => [REPO, b.sha, 'libera']);
-  assert.equal(push.status, 1);
-  assert.equal(push.stderr.match(UNKNOWN)?.length, 1, push.stderr);
-  assert.match(push.stderr, /não respondeu em 20 segundos/);
-  assert.ok(!push.calls.some((c) => c.includes('"create"')));
-  const read = hung({ hang: 'GET /rulesets/7' }, () => ['--conferir', REPO]);
-  assert.equal(read.stderr.match(UNKNOWN)?.length, 1, read.stderr);
-  const list = hung({ hang: 'GET /rulesets' }, () => ['--conferir', REPO]);
-  assert.match(list.stderr, /não consegui ler os rulesets/);
-});
-
 test('sem o comando timeout, nada começa', () => {
   const box = sandbox({ state: { variable: 'x' } });
   rmSync(join(box.dir, 'bin/timeout'));
@@ -361,8 +350,8 @@ test('sem o comando timeout, nada começa', () => {
 });
 
 /** Roda a liberação no próprio grupo de processos; `signal` manda o sinal ao grupo todo, como o Ctrl-C. */
-function start(box) {
-  const child = spawn(join(box.dir, 'bin/bash'), [SCRIPT, REPO, box.sha, 'libera'], { cwd: box.work, env: environment(box), detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+function start(box, args = [REPO, box.sha, 'libera']) {
+  const child = spawn(join(box.dir, 'bin/bash'), [SCRIPT, ...args], { cwd: box.work, env: environment(box), detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr += d; });
   const closed = new Promise((done) => { child.on('close', (status) => done(result(box, { status, stderr }))); });
@@ -380,7 +369,65 @@ const pausedPush = (box) => {
   return () => existsSync(mark);
 };
 
+// Folga para uma máquina lenta: as chamadas que respondem têm de caber no limite. Os casos correm juntos.
+const hung = (state, args) => {
+  const box = sandbox({ state });
+  box.timeout = '4';
+  return start(box, args).closed;
+};
+
+test('uma API que não responde não prende o script: vira o mesmo aviso', { timeout: 120000 }, async () => {
+  const [push, read, list] = await Promise.all([
+    hung({ hang: 'PUT /rulesets/7 active' }),
+    hung({ hang: 'GET /rulesets/7' }, ['--conferir', REPO]),
+    hung({ hang: 'GET /rulesets' }, ['--conferir', REPO]),
+  ]);
+  assert.equal(push.status, 1);
+  assert.equal(push.stderr.match(UNKNOWN)?.length, 1, push.stderr);
+  assert.match(push.stderr, /não respondeu em 20 segundos/);
+  assert.ok(!push.calls.some((c) => c.includes('"create"')));
+  assert.equal(read.stderr.match(UNKNOWN)?.length, 1, read.stderr);
+  assert.match(list.stderr, /não consegui ler os rulesets/);
+});
+
+const LATE = /nada foi enviado\. A regra está em active agora, mas o GitHub ainda pode\s+aplicar o pedido atrasado[\s\S]*liberar-portao\.sh --conferir exemplo\/exemplo-app/;
+
+test('"pôr em evaluate" que falha ou estoura o limite: active é mandado de novo, e o atraso é avisado', { timeout: 120000 }, async () => {
+  const cases = await Promise.all([
+    hung({ hang: 'PUT /rulesets/7 evaluate' }),
+    hung({ flaky: { 'PUT /rulesets/7 evaluate': 1 } }),
+    hung({ lost: true }),
+  ]);
+  for (const r of cases) {
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, LATE);
+    const last = r.gh.findIndex((c) => c.includes('enforcement=evaluate'));
+    assert.ok(r.gh.slice(last + 1).some((c) => c.includes('enforcement=active')), 'active é mandado mesmo com a leitura em active');
+    assert.equal(r.state.enforcement, 'active');
+    assert.ok(!r.calls.some((c) => c.startsWith('git push')));
+  }
+});
+
+test('"pôr em evaluate" falha e a volta também: o aviso é o de regra incerta, uma vez', () => {
+  const box = sandbox({ state: { flaky: { 'PUT /rulesets/7 evaluate': 1 }, fail: { 'PUT /rulesets/7': 'error connecting' } } });
+  const r = run(box, [REPO, box.sha, 'libera']);
+  assert.equal(r.status, 1);
+  assert.equal(r.stderr.match(UNKNOWN)?.length, 1, r.stderr);
+});
+
 for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+  test(`${signal} com "pôr em evaluate" em curso: active é mandado, o atraso é avisado e nada é enviado`, { timeout: 30000 }, async () => {
+    const box = sandbox({ state: { pause: 'PUT /rulesets/7 evaluate' } });
+    const job = start(box);
+    await until(() => existsSync(join(box.dir, 'pausa')));
+    job.signal(signal);
+    const r = await job.closed;
+    assert.equal(r.status, status, r.stderr);
+    assert.match(r.stderr, LATE);
+    assert.ok(r.gh.some((c) => c.includes('enforcement=active')));
+    assert.ok(!r.calls.some((c) => c.startsWith('git push')));
+  });
+
   test(`${signal} no grupo, no meio do push: a regra volta para active, sem PR`, { timeout: 30000 }, async () => {
     const box = sandbox();
     const pushing = pausedPush(box);
