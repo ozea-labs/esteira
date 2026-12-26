@@ -14,8 +14,7 @@ export const CHANGES_DIR = 'openspec/changes';
 export const ARCHIVE_DIR = 'openspec/changes/archive';
 export const SPECS_DIR = 'openspec/specs';
 export const ACCEPTANCE_DIR = 'tests/Acceptance';
-/** Where OpenSpec looks for changes and living specs, and the folders above them. */
-const SPEC_TREES = [CHANGES_DIR, SPECS_DIR];
+export const OPENSPEC_DIR = 'openspec';
 export const LOCK_FILE = '.spec-lock.json';
 const ARCHIVED_NAME = /^\d{4}-\d{2}-\d{2}-(.+)$/;
 
@@ -45,7 +44,7 @@ export function fsTree(root) {
       if (!existsSync(abs)) return [];
       return readdirSync(abs, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
     },
-    /** Links and other entries that are neither a file nor a folder, under the spec trees or above them. */
+    /** Links and other entries that are neither a file nor a folder, in openspec/ or in its place. */
     irregular: () => {
       const kind = (path) => {
         const s = lstatSync(join(root, path), { throwIfNoEntry: false });
@@ -56,7 +55,7 @@ export function fsTree(root) {
         if (k === 'other') return [path];
         return k === 'folder' ? readdirSync(join(root, path)).flatMap((name) => visit(`${path}/${name}`)) : [];
       };
-      return (kind('openspec') === 'other' ? ['openspec'] : SPEC_TREES.flatMap(visit)).sort();
+      return visit(OPENSPEC_DIR).sort();
     },
     read: (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path)) : null),
   };
@@ -77,13 +76,12 @@ export function gitTree(root, rev) {
       }
       return [...names].sort();
     },
-    /** Links and submodules under the spec trees or above them. */
+    /** Links and submodules in openspec/ or in its place. */
     irregular: () =>
-      git(root, ['ls-tree', '-r', '-z', rev, '--', 'openspec'])
+      git(root, ['ls-tree', '-r', '-z', rev, '--', OPENSPEC_DIR])
         .split('\0')
         .filter((line) => line && !line.startsWith('100'))
         .map((line) => line.slice(line.indexOf('\t') + 1))
-        .filter((path) => path === 'openspec' || SPEC_TREES.some((dir) => path === dir || path.startsWith(`${dir}/`)))
         .sort(),
     read: (path) => {
       try {

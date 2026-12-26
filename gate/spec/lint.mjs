@@ -5,7 +5,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { loadProject } from './lib/project.mjs';
-import { CHANGES_DIR, SPECS_DIR, activeChangeNames, fsTree, loadChange, loadLivingSpecs } from './lib/repo.mjs';
+import { OPENSPEC_DIR, activeChangeNames, fsTree, loadChange, loadLivingSpecs } from './lib/repo.mjs';
 import { parseArgs, printViolations, printable, runCli, violation } from './lib/report.mjs';
 
 // The scenario prefix is the project's: openspec/ozea.json, RCV without the file.
@@ -115,10 +115,12 @@ function lintChange(change, livingOwners, otherActiveIds, out, prefix) {
 
 /**
  * OpenSpec follows a linked spec.md, and this file reads only regular files:
- * the scenarios behind a link would be archived and never checked.
+ * the scenarios behind a link would be archived and never checked. A linked
+ * ozea.json is worse: Git reads the text of the link and the disk reads the
+ * file it points to, so each check could see other acceptance folders.
  */
 export function irregularEntries(tree) {
-  return tree.irregular().map((path) => printable(violation('ENTRY_NOT_A_FILE', `${path} is a symbolic link or a submodule; under ${CHANGES_DIR}/ and ${SPECS_DIR}/ only regular files are accepted`, path)));
+  return tree.irregular().map((path) => printable(violation('ENTRY_NOT_A_FILE', `${path} is a symbolic link or a submodule; in ${OPENSPEC_DIR}/ only regular files are accepted`, path)));
 }
 
 export function lint({ root = '.', tree = fsTree(root), changes = null } = {}) {
