@@ -6,18 +6,18 @@ schema: spec-driven
 # are scripts/spec/*.mjs in CI (see docs/spec-process.md).
 
 context: |
-  Facilita Pix Receivables: B2B receivables API (Symfony 7.4, PHP 8.4, Doctrine ORM 3, PostgreSQL 16, Symfony Messenger as outbox).
+  Example App: an example HTTP API (PHP, PostgreSQL).
   Run the OpenSpec CLI as a plain `openspec ...` command, one command per call (it is on PATH through bin/openspec); never call it through tools/openspec/node_modules, node, or a compound shell line.
   Write every OpenSpec artifact in English; requirement text uses SHALL/MUST.
   The source of truth for a change is a Jira ticket whose examples (EX-1, EX-2, ...) were approved by the product owner. Never invent behavior that no example asks for; an ambiguity that changes observable behavior or architecture is recorded under "Open questions" in proposal.md instead of being decided.
-  Architectural red lines (docs/adr/0001..0006, 0011, 0012): the domain mirrors the Bacen COBV schema, not PSP JSON; seller_id is the internal business key; penalty and interest are recalculated in the domain; the Bacen txid is the idempotency key; SettlementEvent is separate from Payment; credit bureaus sit behind a port; the app never calls Kratos (Oathkeeper injects X-User-* headers); Doctrine mapping lives only in src/Infrastructure.
-  Deadlines and amounts come from SellerConfiguration/DebtorConfiguration, never hardcoded.
+  Architectural red lines are in docs/adr/.
+  Limits come from configuration, never hardcoded.
   Acceptance tests live in tests/Acceptance/<ChangeInPascalCase>/ and are written by a separate agent from proposal.md and the delta specs only. Unit and functional tests live in tests/Unit and tests/Functional.
 
 rules:
   proposal:
     - >-
-      Start with the Jira key of the ticket in the first line of "## Why" (for example "Jira: FP-123").
+      Start with the Jira key of the ticket in the first line of "## Why" (for example "Jira: AB-123").
     - >-
       Add a "## Examples" section right after "## Why" that copies every approved example from the ticket as "- EX-n: <text>", keeping the ticket's numbering. Do not add, merge or reword examples.
     - >-
@@ -39,7 +39,7 @@ rules:
     - >-
       When security applies, cover each item of the Ozea application-security baseline that the change touches - trust boundaries; authentication, authorization, tenant and field ownership; CSRF; media type, size and resource limits; query binding; output escaping, cache, CORS and headers; safe errors and logging - and name the negative scenario ID that tests it, or the follow-up ticket when a non-critical control is deferred.
     - >-
-      Record transaction and idempotency strategy (txid, Messenger outbox) and schema constraints when persistence changes.
+      Record transaction and idempotency strategy and schema constraints when persistence changes.
   tasks:
     - >-
       Never schedule edits to proposal.md, specs/**, tests/Acceptance/** or .spec-lock.json; those are locked once the acceptance tests are committed.

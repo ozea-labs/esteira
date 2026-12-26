@@ -189,7 +189,7 @@ describe('Dependabot', () => {
   });
 
   test('a mesma troca vinda de outra conta é reprovada', () => {
-    const r = integrity({ ...repo({ '.github/workflows/gate.yml': bump }), author: 'moacirjun' });
+    const r = integrity({ ...repo({ '.github/workflows/gate.yml': bump }), author: 'uma-pessoa' });
     assert.deepEqual(rules(r), ['PROTECTED_PATH']);
   });
 

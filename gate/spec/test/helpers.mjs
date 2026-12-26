@@ -13,7 +13,7 @@ export const FAKE_PHPUNIT = `node ${join(dirname(fileURLToPath(import.meta.url))
 export const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
 
 export const PROPOSAL = `## Why
-Jira: FP-999. Demo change for the spec checks.
+Jira: AB-999. Demo change for the spec checks.
 
 ## Examples
 - EX-1: a seller with a valid token sees the demo.
