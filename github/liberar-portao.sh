@@ -39,14 +39,14 @@ repo_of_url() {
   return 0
 }
 
-# Endereço para mostrar: tudo o que pode ser credencial vira ***. O host de verdade é o que vem antes da primeira barra;
-# ele só aparece quando não pode ser um pedaço de usuário:senha.
+# Endereço para mostrar: tudo entre :// e o último @ vira ***, porque pode ser credencial. Com um @ depois da primeira
+# barra, o que sobra não é o host de verdade: isso é dito, sem mostrar o que foi escondido.
 mask_url() {
-  local url="$1" scheme rest host
+  local url="$1" rest
   [[ "$url" == *://*@* ]] || { printf '%s' "$url"; return 0; }
-  scheme="${url%%://*}"; rest="${url#*://}"; host="${rest%%/*}"
-  if [[ "$host" == *[@:]* ]]; then printf '%s://***@%s' "$scheme" "${rest##*@}"
-  else printf '%s://%s/***@%s' "$scheme" "$host" "${rest##*@}"; fi
+  rest="${url#*://}"
+  printf '%s://***@%s' "${url%%://*}" "${rest##*@}"
+  [[ "$rest" != */*@* ]] || printf ' (há um @ depois da primeira barra: o host de verdade é outro, e está em ***)'
 }
 
 # O fetch e o push usam o origin desta pasta; a variável e a regra, o argumento. Os dois têm de ser o mesmo repositório.
@@ -212,7 +212,16 @@ interrupted=0
 trap 'ensure_active "$repo" "$id"' EXIT
 trap 'interrupted=130; ensure_active "$repo" "$id"' INT
 trap 'interrupted=143; ensure_active "$repo" "$id"' TERM
-set_enforcement "$repo" "$id" evaluate
+if ! set_enforcement "$repo" "$id" evaluate; then
+  # O GitHub ainda pode aplicar um pedido que daqui pareceu falhar. Manda active mesmo que a leitura já diga active.
+  retry set_enforcement "$repo" "$id" active || rule_unknown "$repo" "$id"
+  ensure_active "$repo" "$id"
+  trap - EXIT INT TERM
+  warn "não consegui pôr a regra em evaluate, e nada foi enviado. A regra está em active agora, mas o GitHub ainda pode
+      aplicar o pedido atrasado e deixá-la em evaluate. Em um minuto, rode:  liberar-portao.sh --conferir $repo"
+  [ "$interrupted" = 0 ] || exit "$interrupted"
+  exit 1
+fi
 push_ok=true
 git push origin "$sha:refs/heads/$branch" || push_ok=false
 # Se esta falhar, o ensure_active vê a regra em evaluate e tenta de novo.
