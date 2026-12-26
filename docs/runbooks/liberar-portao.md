@@ -64,6 +64,7 @@ Claude Code, não o modelo. Sem ninguém para responder, o comando não roda.
 | Sintoma | O que fazer |
 |---|---|
 | O script parou no meio | Rode `liberar-portao.sh --conferir ozea-labs/<repo>`. Ele põe a regra em `active` se não estiver. Toda execução também confere isso antes de começar |
+| "PODE estar em evaluate" | A API não respondeu depois de quatro tentativas. A regra pode estar aberta para qualquer push: rode os comandos da mensagem até ver `active`. Se foi depois do push, a branch já está no GitHub e só falta abrir o PR |
 | `git push` recusado com a regra em `evaluate` | Não é a regra de push: veja a mensagem (proteção de branch, credencial). A regra já voltou a `active` |
 | `integrity` reprova com o SHA liberado | O head do PR não é o SHA liberado (rebase, commit novo). Volte ao passo 2 com o SHA novo |
 | "o origin desta pasta não é…" | Pasta errada ou nome trocado. Nada foi mudado: vá para a raiz do checkout certo e repita |

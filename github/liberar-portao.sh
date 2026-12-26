@@ -28,13 +28,14 @@ check_repo() {
 
 # <owner/repo> de um endereço do GitHub, em minúsculas; vazio se não for um. No SSH o host pode ser um apelido.
 repo_of_url() {
-  local url="$1" path=""
-  if [[ "$url" =~ ^https://([^/@]*@)?(www\.)?github\.com(:443)?/(.+)$ ]]; then path="${BASH_REMATCH[4]}"
+  local url="${1,,}" path=""
+  if [[ "$url" =~ ^(https?|git)://([^/]*@)?(www\.)?github\.com(:[0-9]+)?/(.+)$ ]]; then path="${BASH_REMATCH[5]}"
   elif [[ "$url" =~ ^ssh://[^/]+/(.+)$ ]]; then path="${BASH_REMATCH[1]}"
-  elif [[ "$url" =~ ^[^/:]+:/?([^/].*)$ ]]; then path="${BASH_REMATCH[1]}"
+  elif [[ "$url" =~ ^[^/:]+:([^/].*|/[^/].*)$ ]]; then path="${BASH_REMATCH[1]}"
   fi
-  path="${path%/}"; path="${path%.git}"
-  [[ "$path" =~ ^[^/]+/[^/]+$ ]] && printf '%s' "${path,,}"
+  while [[ "$path" == *//* ]]; do path="${path//\/\//\/}"; done
+  path="${path#/}"; path="${path%/}"; path="${path%.git}"
+  [[ "$path" =~ ^[^/]+/[^/]+$ ]] && printf '%s' "$path"
   return 0
 }
 
@@ -45,7 +46,7 @@ check_origin() {
     || die "esta pasta não tem um remoto origin: rode na raiz do checkout de $repo"
   while IFS= read -r url; do
     [ "$(repo_of_url "$url")" = "${repo,,}" ] \
-      || die "o origin desta pasta não é $repo: origin = $(sed -E 's#//[^/@]*@#//#' <<<"$url"), argumento = $repo. Nada foi mudado; rode na raiz do checkout de $repo"
+      || die "o origin desta pasta não é $repo: origin = $(sed -E 's#//.*@#//#' <<<"$url"), argumento = $repo. Nada foi mudado; rode na raiz do checkout de $repo"
   done <<<"$urls"
 }
 
@@ -53,15 +54,38 @@ ruleset_id() { gh api "repos/$1/rulesets" --paginate --jq ".[] | select(.name ==
 enforcement() { gh api "repos/$1/rulesets/$2" --jq .enforcement; }
 set_enforcement() { gh api --method PUT "repos/$1/rulesets/$2" -f enforcement="$3" --jq .enforcement >/dev/null; }
 
+# Repete uma chamada que falhou, com espera curta. Só a saída da que deu certo e o erro da última aparecem.
+retry() {
+  local out wait
+  for wait in 1 2 4; do
+    if out="$("$@" 2>/dev/null)"; then printf '%s' "$out"; return 0; fi
+    sleep "$wait" || true
+  done
+  out="$("$@")" || return 1
+  printf '%s' "$out"
+}
+
+# Sem confirmação, o pior caso é o que se diz. O trap sai antes: ele só repetiria as mesmas tentativas.
+rule_unknown() {
+  local repo="$1" id="$2"
+  trap - EXIT INT TERM
+  die "ATENÇÃO: não consegui confirmar que a regra de push $RULESET de $repo está em active.
+      Ela PODE estar em evaluate, e nesse estado não barra push nenhum.
+      Confira com:  gh api repos/$repo/rulesets/$id --jq .enforcement
+      Corrija com:  gh api --method PUT repos/$repo/rulesets/$id -f enforcement=active
+      Ou, quando a API responder:  liberar-portao.sh --conferir $repo"
+}
+
 # A regra nunca fica fora de active: conferida antes de qualquer coisa, no fim, e no trap.
 ensure_active() {
   local repo="$1" id="$2" now
-  now="$(enforcement "$repo" "$id")"
+  now="$(retry enforcement "$repo" "$id")" || rule_unknown "$repo" "$id"
   if [ "$now" != active ]; then
     echo "AVISO: $RULESET estava em '$now'. Voltando para active." >&2
-    set_enforcement "$repo" "$id" active
+    retry set_enforcement "$repo" "$id" active || rule_unknown "$repo" "$id"
   fi
-  [ "$(enforcement "$repo" "$id")" = active ] || die "$RULESET não voltou para active. Corrija já: gh api --method PUT repos/$repo/rulesets/$id -f enforcement=active"
+  now="$(retry enforcement "$repo" "$id")" || rule_unknown "$repo" "$id"
+  [ "$now" = active ] || rule_unknown "$repo" "$id"
 }
 
 default_branch() { gh api "repos/$1" --jq .default_branch; }
@@ -94,10 +118,10 @@ mostrar() {
 limpar() {
   local repo="$1" id err failed=0
   if err="$(gh api --method DELETE "repos/$repo/actions/variables/$VAR" 2>&1 >/dev/null)"; then
-    echo "$VAR apagada"
+    echo "$VAR apagada em $repo"
   # O GitHub também responde 404 a quem não enxerga o repositório ou a variável: só vale com administração confirmada.
   elif [[ "$err" == *"(HTTP 404)"* ]] && [ "$(gh api "repos/$repo" --jq .permissions.admin 2>/dev/null)" = true ]; then
-    echo "$VAR já não existia"
+    echo "$VAR já não existia em $repo"
   else
     failed=1
     warn "não consegui apagar $VAR em $repo: ${err:-sem mensagem do gh}
@@ -105,9 +129,9 @@ limpar() {
       Confira com: gh api repos/$repo/actions/variables/$VAR"
   fi
   # A regra é conferida mesmo quando a variável falhou.
-  if ! id="$(ruleset_id "$repo")"; then
+  if ! id="$(retry ruleset_id "$repo")"; then
     failed=1
-    warn "não consegui ler os rulesets de $repo: $RULESET pode não estar em active. Confira com: liberar-portao.sh --conferir $repo"
+    warn "não consegui ler os rulesets de $repo: a regra $RULESET PODE estar em evaluate. Confira com: liberar-portao.sh --conferir $repo"
   elif [ -z "$id" ]; then
     failed=1
     warn "ruleset $RULESET não existe em $repo: não há regra de push para conferir. Aplique com github/apply-rulesets.sh $repo --pasta <perfil>"
@@ -131,8 +155,9 @@ case "${1:-}" in
   --conferir)
     repo="${2:?uso: --conferir <owner/repo>}"
     check_repo "$repo"
-    id="$(ruleset_id "$repo")"; [ -n "$id" ] || die "ruleset $RULESET não existe em $repo"
-    ensure_active "$repo" "$id"; echo "$RULESET: active"
+    id="$(retry ruleset_id "$repo")" || die "não consegui ler os rulesets de $repo: a regra $RULESET PODE estar em evaluate. Repita o --conferir quando a API responder"
+    [ -n "$id" ] || die "ruleset $RULESET não existe em $repo"
+    ensure_active "$repo" "$id"; echo "$RULESET: active em $repo"
     exit 0 ;;
 esac
 
@@ -141,6 +166,7 @@ sha_arg="${2:?uso: liberar-portao.sh <owner/repo> <sha> <branch>}"
 branch="${3:?uso: liberar-portao.sh <owner/repo> <sha> <branch>}"
 [[ "$sha_arg" =~ ^[0-9a-f]{40}$ ]] || die "passe o SHA completo de 40 caracteres (é o que o dono autoriza)"
 [[ "$branch" != "main" && "$branch" != "master" ]] || die "a branch precisa ser de PR, não a padrão"
+[[ ! "$branch" =~ ^(refs|heads)/ ]] || die "passe só o nome da branch, sem refs/heads/: $branch"
 check_repo "$repo"; check_origin "$repo"
 
 id="$(ruleset_id "$repo")"
@@ -162,7 +188,8 @@ trap 'ensure_active "$repo" "$id"' EXIT INT TERM
 set_enforcement "$repo" "$id" evaluate
 push_ok=true
 git push origin "$sha:refs/heads/$branch" || push_ok=false
-set_enforcement "$repo" "$id" active
+# Se esta falhar, o ensure_active vê a regra em evaluate e tenta de novo.
+set_enforcement "$repo" "$id" active || true
 ensure_active "$repo" "$id"
 trap - EXIT INT TERM
 $push_ok || die "o push falhou; a regra já voltou para active e a variável continua com $sha"
