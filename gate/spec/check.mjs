@@ -24,9 +24,9 @@ import { fileURLToPath } from 'node:url';
 import { SCOPE_MODES, acceptanceScope, scopePreconditions } from './acceptance-scope.mjs';
 import { conformance } from './conformance.mjs';
 import { integrity, phpunitSuites, redAtLock } from './integrity.mjs';
-import { lint } from './lint.mjs';
+import { irregularEntries, lint } from './lint.mjs';
 import { runAcceptance } from './lib/phpunit.mjs';
-import { activeChangeNames, changeOfPath, fsTree, git, loadChange, mergeBases } from './lib/repo.mjs';
+import { activeChangeNames, changeOfPath, fsTree, git, gitTree, loadChange, mergeBases } from './lib/repo.mjs';
 import { UsageError, parseArgs, printViolations, runCli, violation } from './lib/report.mjs';
 
 export const FACTORY_LABEL = 'fabrica';
@@ -101,6 +101,10 @@ export function check({ root = '.', base, head = 'HEAD', event = null, phpunit =
   // longer listed as active, but its proposal and delta must still pass.
   const archivedTouched = touched.filter((name) => loadChange(tree, name)?.archived);
   results['spec-lint'] = lint({ root, tree, changes: [...activeChangeNames(tree), ...archivedTouched] });
+  // The commit tells what the disk may not: a submodule is a plain folder there,
+  // and a link is a plain file where Git does not create links.
+  const onDisk = new Set(results['spec-lint'].map((v) => v.file));
+  results['spec-lint'].push(...irregularEntries(gitTree(root, head)).filter((v) => !onDisk.has(v.file)));
   results['spec-scope'] = scope({ touched, labels: prLabels(event) });
 
   // The base is the head itself in an event that is not a PR (push): there is no PR to judge.

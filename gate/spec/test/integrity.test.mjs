@@ -205,3 +205,47 @@ test('merging the base, with the specs of other changes, is not a spec added aft
   mergeWith(root, { 'openspec/changes/archive/2026-11-01-other/specs/demo/spec.md': 'other\n', 'openspec/changes/other/specs/demo/spec.md': 'other\n' });
   assert.deepEqual(integrity({ root, base, head: 'HEAD', change: 'add-demo' }).violations, []);
 });
+
+const ARCHIVED = 'openspec/changes/archive/2026-11-13-add-demo';
+
+test('a second folder of the same change is refused, whatever its place', () => {
+  for (const folder of ['openspec/changes/archive/2026-01-01-add-demo', 'openspec/changes/archive/add-demo', C]) {
+    const { root, base } = lockedRepo();
+    sh(root, 'git', ['mv', C, ARCHIVED]);
+    commit(root, 'archive');
+    mergeWith(root, { [`${folder}/notes.md`]: 'other\n' });
+    const v = integrity({ root, base, head: 'HEAD', change: 'add-demo' }).violations.filter((x) => x.code === 'CHANGE_FOLDER_REPEATED');
+    assert.equal(v.length, 1, folder);
+    assert.ok(v[0].message.includes(folder) && v[0].message.includes(ARCHIVED), v[0].message);
+  }
+  const { root, base } = lockedRepo();
+  mergeWith(root, { 'openspec/changes/archive/2026-01-01-add-demo-two/notes.md': 'x\n', 'openspec/changes/add-demo-two/notes.md': 'x\n' });
+  assert.deepEqual(codes(integrity({ root, base, head: 'HEAD', change: 'add-demo' })), [], 'another change with a longer name');
+});
+
+test('the lock rewritten or removed inside a merge commit, active or archived', () => {
+  for (const archive of [false, true]) {
+    for (const [content, code] of [['{"files":{}}\n', 'LOCKED_HASH_HEAD'], [null, 'LOCKED_FILE_MISSING']]) {
+      const { root, base } = lockedRepo();
+      if (archive) {
+        sh(root, 'git', ['mv', C, ARCHIVED]);
+        commit(root, 'archive');
+      }
+      const path = `${archive ? ARCHIVED : C}/.spec-lock.json`;
+      mergeWith(root, { [path]: content });
+      const v = integrity({ root, base, head: 'HEAD', change: 'add-demo' }).violations;
+      assert.deepEqual(v.map((x) => [x.code, x.file]), [[code, path]]);
+    }
+  }
+});
+
+test('reopening the tests: the branch rewritten with a new lock passes', () => {
+  const { root, base, lockCommit } = lockedRepo();
+  sh(root, 'git', ['reset', '-q', '--hard', `${lockCommit}~1`]);
+  writeFiles(root, { [T]: `${ACCEPTANCE_TEST}// reopened\n` });
+  const { lock } = buildLock(fsTree(root), 'add-demo');
+  const again = commit(root, 'lock again', { [`${C}/.spec-lock.json`]: `${JSON.stringify(lock, null, 2)}\n` });
+  sh(root, 'git', ['mv', C, ARCHIVED]);
+  commit(root, 'archive');
+  assert.deepEqual(integrity({ root, base, head: 'HEAD', change: 'add-demo' }), { lockCommit: again, violations: [] });
+});

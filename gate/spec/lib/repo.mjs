@@ -3,7 +3,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { parseDesign, parseProposal, parseSpec, parseTasks } from './markdown.mjs';
 import { acceptanceSuites, loadProject, pascalCase } from './project.mjs';
@@ -14,6 +14,8 @@ export const CHANGES_DIR = 'openspec/changes';
 export const ARCHIVE_DIR = 'openspec/changes/archive';
 export const SPECS_DIR = 'openspec/specs';
 export const ACCEPTANCE_DIR = 'tests/Acceptance';
+/** Where OpenSpec looks for changes and living specs, and the folders above them. */
+const SPEC_TREES = [CHANGES_DIR, SPECS_DIR];
 export const LOCK_FILE = '.spec-lock.json';
 const ARCHIVED_NAME = /^\d{4}-\d{2}-\d{2}-(.+)$/;
 
@@ -43,6 +45,19 @@ export function fsTree(root) {
       if (!existsSync(abs)) return [];
       return readdirSync(abs, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
     },
+    /** Links and other entries that are neither a file nor a folder, under the spec trees or above them. */
+    irregular: () => {
+      const kind = (path) => {
+        const s = lstatSync(join(root, path), { throwIfNoEntry: false });
+        return !s || s.isFile() ? 'file' : s.isDirectory() ? 'folder' : 'other';
+      };
+      const visit = (path) => {
+        const k = kind(path);
+        if (k === 'other') return [path];
+        return k === 'folder' ? readdirSync(join(root, path)).flatMap((name) => visit(`${path}/${name}`)) : [];
+      };
+      return (kind('openspec') === 'other' ? ['openspec'] : SPEC_TREES.flatMap(visit)).sort();
+    },
     read: (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path)) : null),
   };
 }
@@ -62,6 +77,14 @@ export function gitTree(root, rev) {
       }
       return [...names].sort();
     },
+    /** Links and submodules under the spec trees or above them. */
+    irregular: () =>
+      git(root, ['ls-tree', '-r', '-z', rev, '--', 'openspec'])
+        .split('\0')
+        .filter((line) => line && !line.startsWith('100'))
+        .map((line) => line.slice(line.indexOf('\t') + 1))
+        .filter((path) => path === 'openspec' || SPEC_TREES.some((dir) => path === dir || path.startsWith(`${dir}/`)))
+        .sort(),
     read: (path) => {
       try {
         return execFileSync('git', ['show', `${rev}:${path}`], { cwd: root, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -109,6 +132,14 @@ export function locateChange(tree, name) {
   const archived = tree.dirs(ARCHIVE_DIR).filter((d) => d.match(ARCHIVED_NAME)?.[1] === name).sort();
   if (archived.length > 0) return { dir: `${ARCHIVE_DIR}/${archived.at(-1)}`, archived: true };
   return null;
+}
+
+/** Every folder of a change, active and archived, an archived one without a date included. */
+export function changeFolders(tree, name) {
+  return [
+    ...tree.dirs(CHANGES_DIR).filter((d) => d === name && d !== 'archive').map((d) => `${CHANGES_DIR}/${d}`),
+    ...tree.dirs(ARCHIVE_DIR).filter((d) => d === name || d.match(ARCHIVED_NAME)?.[1] === name).map((d) => `${ARCHIVE_DIR}/${d}`),
+  ];
 }
 
 export function activeChangeNames(tree) {
