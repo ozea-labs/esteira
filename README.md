@@ -159,8 +159,8 @@ valores do Receivables (`RCV-`, `tests/Acceptance/<Change>`, PHPUnit), então qu
 - `acceptance`: uma pasta por suíte e por change (`{Change}` em PascalCase, `{change}` como está). A trava cobre
   todas as pastas e o próprio `ozea.json`; a integridade reprova mudança em qualquer um deles depois da trava. Uma
   change pode testar por uma suíte só, mas precisa de pelo menos um teste.
-- `runner`: `phpunit`, `playwright` ou `junit` (Java). O vermelho na trava e a conformidade da CI (`spec.sh`, com
-  `SPEC_PHPUNIT_CMD`) só rodam PHPUnit; um projeto com outra suíte usa o portão leve abaixo e mede os dois fora da
+- `runner`: `phpunit`, `playwright` ou `junit` (Java); `phpunit` e `junit` juntos no mesmo projeto são recusados. O
+  vermelho na trava e a conformidade da CI (`spec.sh`, com `SPEC_PHPUNIT_CMD`) só rodam PHPUnit; um projeto com outra suíte usa o portão leve abaixo e mede os dois fora da
   CI (a fábrica faz isso antes da trava e antes do merge).
 - `private`: o código de produção que o agente de testes de aceite não lê (a fábrica nega a leitura).
 

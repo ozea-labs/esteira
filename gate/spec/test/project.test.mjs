@@ -68,12 +68,21 @@ test('a malformed ozea.json is refused', () => {
 const JAVA = { scenarioPrefix: 'EXP', acceptance: [{ name: 'app', dir: 'src/test/java/acceptance/{Change}', runner: 'junit' }], private: ['src/main/**'] };
 const JAVA_TEST = 'src/test/java/acceptance/AddDemo/DemoTest.java';
 
-test('junit is a runner, alone or beside the others; an unknown name is refused', () => {
+test('junit is a runner, alone or beside playwright; an unknown name is refused', () => {
   assert.deepEqual(acceptanceSuites(normalizeProject(JAVA), 'add-demo'), [{ name: 'app', runner: 'junit', dir: 'src/test/java/acceptance/AddDemo' }]);
-  assert.deepEqual(normalizeProject({ ...GM, acceptance: [...GM.acceptance, ...JAVA.acceptance] }).acceptance.map((s) => s.runner), ['phpunit', 'playwright', 'junit']);
+  assert.deepEqual(normalizeProject({ ...JAVA, acceptance: [GM.acceptance[1], ...JAVA.acceptance] }).acceptance.map((s) => s.runner), ['playwright', 'junit']);
   for (const runner of ['JUnit', 'junit5', 'surefire', '', undefined]) {
     assert.throws(() => normalizeProject({ ...JAVA, acceptance: [{ ...JAVA.acceptance[0], runner }] }), /runner must be one of phpunit, playwright, junit/);
   }
+});
+
+test('phpunit and junit in the same project are refused, in any order and with a third suite', () => {
+  const [php, web] = GM.acceptance;
+  const [java] = JAVA.acceptance;
+  for (const acceptance of [[php, java], [java, php], [java, web, php]]) {
+    assert.throws(() => normalizeProject({ ...JAVA, acceptance }), /ozea\.json: acceptance cannot have phpunit and junit suites together/);
+  }
+  assert.equal(normalizeProject(GM).acceptance.length, 2, 'phpunit beside playwright is still accepted');
 });
 
 test('lint uses the project prefix', () => {
@@ -176,8 +185,8 @@ test('a junit project goes through the light gate, which protects its tests like
   assert.deepEqual(codes(run(other)['spec-acceptance-scope']), ['ACCEPTANCE_OUT_OF_SCOPE']);
 });
 
-test('--phpunit with a junit suite is refused, also beside a phpunit one', () => {
-  const mixed = { ...JAVA, acceptance: [...JAVA.acceptance, { name: 'php', dir: 'tests/Acceptance/{Change}', runner: 'phpunit' }] };
+test('--phpunit with a junit suite is refused, also beside a playwright one', () => {
+  const mixed = { ...JAVA, acceptance: [...JAVA.acceptance, { name: 'web', dir: 'web/e2e/acceptance/{change}', runner: 'playwright' }] };
   for (const project of [JAVA, mixed]) {
     const { root, base } = lockedJavaRepo(project);
     archived(root);

@@ -59,6 +59,9 @@ export function normalizeProject(data) {
     if (!RUNNERS.includes(runner)) throw bad(`acceptance[${i}].runner must be one of ${RUNNERS.join(', ')}`);
     return Object.freeze({ name, dir: dir.replace(/\/+$/, ''), runner });
   });
+  // Both are backend runners, and a project has one.
+  const runners = new Set(suites.map((s) => s.runner));
+  if (runners.has('phpunit') && runners.has('junit')) throw bad('acceptance cannot have phpunit and junit suites together: a project has one backend runner');
   const priv = data.private ?? DEFAULT_PROJECT.private;
   if (!Array.isArray(priv) || priv.some((p) => typeof p !== 'string' || !SAFE_PATH.test(p))) {
     throw bad('private must be a list of relative path globs');
