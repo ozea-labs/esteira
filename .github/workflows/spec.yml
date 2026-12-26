@@ -1,6 +1,6 @@
 name: esteira-spec
 
-# Portão de spec leve, só Node, para um consumidor que não usa o php-app.yml (ex.: galiotto-metrics) e mede os
+# Portão de spec leve, só Node, para um consumidor que não usa o php-app.yml e mede os
 # testes de aceite fora da CI. O consumidor chama este workflow por SHA, num job do próprio CI, e põe esse job no
 # agregador que a branch exige:
 #
