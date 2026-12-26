@@ -12,6 +12,8 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="${1:?uso: apply-rulesets.sh <owner/repo> [--pasta <perfil>] [--dry-run] [--enforcement evaluate|active]}"; shift
+# O nome vira endereço da API e caminho de pasta: "org/app/", "org/.." e "app" sem dono não passam.
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && ! "/$repo/" =~ /\.\.?/ ]] || { echo "repositório inválido: $repo (esperado <owner/repo>)" >&2; exit 2; }
 dry=false; enforcement=""; pasta=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -39,8 +41,9 @@ fi
 [ ! -L "$dir" ] || { echo "a pasta $dir é um link simbólico: use a pasta de verdade" >&2; exit 2; }
 for file in "$dir"/*.json; do
   [ ! -L "$file" ] || { echo "$file é um link simbólico: o ruleset tem de ser um arquivo da pasta" >&2; exit 2; }
+  [ -e "$file" ] || { echo "a pasta $dir não tem nenhum ruleset (.json)" >&2; exit 2; }
+  [ -f "$file" ] || { echo "$file não é um arquivo: o ruleset tem de ser um arquivo da pasta" >&2; exit 2; }
 done
-compgen -G "$dir/*.json" >/dev/null || { echo "a pasta $dir não tem nenhum ruleset (.json)" >&2; exit 2; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 changed=0

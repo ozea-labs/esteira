@@ -31,8 +31,9 @@ else state.forEach(([n], i) => { if (n === name[1]) console.log(i + 1); });
 `;
 
 /** Cópia do que o script usa, com pastas a mais em github/rulesets/. */
-function sandbox(folders = []) {
-  const root = mkdtempSync(join(tmpdir(), 'rulesets-'));
+function sandbox(folders = [], checkout = 'raiz') {
+  const root = join(mkdtempSync(join(tmpdir(), 'rulesets-')), checkout);
+  mkdirSync(root);
   for (const path of ['github', 'gate/checks/gate-integrity.mjs', 'gate/protected-paths.txt']) cpSync(join(ESTEIRA, path), join(root, path), { recursive: true });
   for (const name of folders) cpSync(join(root, 'github/rulesets', PROFILE), join(root, 'github/rulesets', name), { recursive: true });
   const bin = join(root, 'bin');
@@ -149,4 +150,34 @@ test('um .json que é link simbólico é recusado, ao lado de arquivos comuns, c
   const root = sandbox(['exemplo-app']);
   symlinkSync(join(root, 'github/rulesets', PROFILE, `${names[0]}.json`), join(root, 'github/rulesets/exemplo-app/z-link.json'));
   for (const args of [['--pasta', 'exemplo-app'], []]) refused(root, args, /z-link\.json é um link simbólico/);
+});
+
+test('o primeiro argumento tem de ser <owner/repo>', () => {
+  const root = sandbox(['exemplo-app']);
+  symlinkSync(PROFILE, join(root, 'github/rulesets/atalho'));
+  const bad = ['org/atalho/', 'org/atalho/.', PROFILE, `org/../rulesets/${PROFILE}`, 'org/..', 'org/.', '../exemplo-app', './exemplo-app', '/exemplo-app', 'org/', 'org//exemplo-app', 'org/exemplo app', 'org/exemplo-app\n', '--dry-run'];
+  for (const repo of bad) {
+    for (const extra of [[], ['--pasta', PROFILE]]) {
+      const r = apply(root, [repo, ...extra]);
+      assert.equal(r.status, 2, JSON.stringify(repo));
+      assert.match(r.stderr, /^repositório inválido: /);
+      assert.equal(r.calls, '');
+    }
+  }
+  for (const repo of ['org/exemplo-app', 'Org-1/a.b_c-d', 'org/.github', 'org/a..b']) {
+    assert.equal(apply(root, [repo, '--pasta', PROFILE]).status, 0, repo);
+  }
+});
+
+test('um checkout numa pasta com colchetes no nome funciona igual', () => {
+  const args = [REPO, '--pasta', PROFILE];
+  const r = apply(sandbox([], 'raiz[1]'), args);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r, apply(sandbox(), args));
+});
+
+test('uma pasta com nome terminado em .json é recusada com mensagem clara', () => {
+  const root = sandbox();
+  mkdirSync(join(root, 'github/rulesets', PROFILE, 'z.json'));
+  refused(root, ['--pasta', PROFILE], /z\.json não é um arquivo/);
 });
