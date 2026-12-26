@@ -39,7 +39,7 @@ Claude Code, não o modelo. Sem ninguém para responder, o comando não roda.
    bash <esteira>/github/liberar-portao.sh --mostrar ozea-labs/<repo> <sha>
    ```
 
-   Rode na raiz do checkout do consumidor. O `--mostrar` e a liberação param se o `origin` da pasta não for o
+   Precisa do `timeout` do GNU coreutils. Rode na raiz do checkout do consumidor. O `--mostrar` e a liberação param se o `origin` da pasta não for o
    repositório do comando.
    Copie para o dono a lista de caminhos e o diff. Diga o SHA completo.
 3. **Pedir a autorização** com uma frase objetiva: "Libero o commit `<sha>` em `<repo>`, que muda `<caminhos>`?".
@@ -64,7 +64,8 @@ Claude Code, não o modelo. Sem ninguém para responder, o comando não roda.
 | Sintoma | O que fazer |
 |---|---|
 | O script parou no meio | Rode `liberar-portao.sh --conferir ozea-labs/<repo>`. Ele põe a regra em `active` se não estiver. Toda execução também confere isso antes de começar |
-| "PODE estar em evaluate" | A API não respondeu depois de quatro tentativas. A regra pode estar aberta para qualquer push: rode os comandos da mensagem até ver `active`. Se foi depois do push, a branch já está no GitHub e só falta abrir o PR |
+| "PODE estar em evaluate" | A API não respondeu depois de quatro tentativas, de até 20 segundos cada. A regra pode estar aberta para qualquer push: rode os comandos da mensagem até ver `active`. Se foi depois do push, a branch já está no GitHub e só falta abrir o PR |
+| "interrompido: a regra está em active" | Um Ctrl-C no meio. A mensagem diz se a branch foi enviada. Para seguir, rode a liberação de novo; para desistir, `--limpar` |
 | `git push` recusado com a regra em `evaluate` | Não é a regra de push: veja a mensagem (proteção de branch, credencial). A regra já voltou a `active` |
 | `integrity` reprova com o SHA liberado | O head do PR não é o SHA liberado (rebase, commit novo). Volte ao passo 2 com o SHA novo |
 | "o origin desta pasta não é…" | Pasta errada ou nome trocado. Nada foi mudado: vá para a raiz do checkout certo e repita |

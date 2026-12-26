@@ -10,7 +10,7 @@
 # --mostrar e a liberação param se o `origin` desta pasta não for <owner/repo>: o commit sai daqui e a regra muda lá.
 # --limpar só diz que a variável não existe quando a API confirma; em qualquer outra falha sai com código diferente de 0.
 #
-# Precisa do token do dono (administração do repositório). O hook do Claude Code devolve "ask" para
+# Precisa do `timeout` do GNU coreutils e do token do dono (administração do repositório). O hook do Claude Code devolve "ask" para
 # este script fora do --mostrar: quem autoriza é o dono, no diálogo do cliente, vendo o SHA no comando.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -39,6 +39,16 @@ repo_of_url() {
   return 0
 }
 
+# Endereço para mostrar: tudo o que pode ser credencial vira ***. O host de verdade é o que vem antes da primeira barra;
+# ele só aparece quando não pode ser um pedaço de usuário:senha.
+mask_url() {
+  local url="$1" scheme rest host
+  [[ "$url" == *://*@* ]] || { printf '%s' "$url"; return 0; }
+  scheme="${url%%://*}"; rest="${url#*://}"; host="${rest%%/*}"
+  if [[ "$host" == *[@:]* ]]; then printf '%s://***@%s' "$scheme" "${rest##*@}"
+  else printf '%s://%s/***@%s' "$scheme" "$host" "${rest##*@}"; fi
+}
+
 # O fetch e o push usam o origin desta pasta; a variável e a regra, o argumento. Os dois têm de ser o mesmo repositório.
 check_origin() {
   local repo="$1" urls url
@@ -46,13 +56,23 @@ check_origin() {
     || die "esta pasta não tem um remoto origin: rode na raiz do checkout de $repo"
   while IFS= read -r url; do
     [ "$(repo_of_url "$url")" = "${repo,,}" ] \
-      || die "o origin desta pasta não é $repo: origin = $(sed -E 's#//.*@#//#' <<<"$url"), argumento = $repo. Nada foi mudado; rode na raiz do checkout de $repo"
+      || die "o origin desta pasta não é $repo: origin = $(mask_url "$url"), argumento = $repo. Nada foi mudado; rode na raiz do checkout de $repo"
   done <<<"$urls"
 }
 
-ruleset_id() { gh api "repos/$1/rulesets" --paginate --jq ".[] | select(.name == \"$RULESET\") | .id" | head -1; }
-enforcement() { gh api "repos/$1/rulesets/$2" --jq .enforcement; }
-set_enforcement() { gh api --method PUT "repos/$1/rulesets/$2" -f enforcement="$3" --jq .enforcement >/dev/null; }
+# As chamadas da regra não esperam para sempre uma API que aceita a conexão e não responde. --foreground: sem ele o
+# Ctrl-C não chega ao gh.
+rule_api() {
+  local status=0
+  timeout --foreground 20 gh api "$@" || status=$?
+  [ "$status" != 124 ] || echo "a API do GitHub não respondeu em 20 segundos" >&2
+  return "$status"
+}
+check_timeout() { command -v timeout >/dev/null || die "falta o comando timeout (GNU coreutils): sem ele uma API pendurada deixaria a regra aberta sem aviso"; }
+
+ruleset_id() { rule_api "repos/$1/rulesets" --paginate --jq ".[] | select(.name == \"$RULESET\") | .id" | head -1; }
+enforcement() { rule_api "repos/$1/rulesets/$2" --jq .enforcement; }
+set_enforcement() { rule_api --method PUT "repos/$1/rulesets/$2" -f enforcement="$3" --jq .enforcement >/dev/null; }
 
 # Repete uma chamada que falhou, com espera curta. Só a saída da que deu certo e o erro da última aparecem.
 retry() {
@@ -98,6 +118,7 @@ protected_in() {
 mostrar() {
   local repo="$1" sha="$2" main base
   main="$(default_branch "$repo")"
+  padrao="$main"
   git fetch -q origin "$main"
   git cat-file -e "$sha^{commit}" 2>/dev/null || die "commit $sha não existe neste checkout"
   sha="$(git rev-parse "$sha")"
@@ -149,12 +170,12 @@ case "${1:-}" in
     exit 0 ;;
   --limpar)
     repo="${2:?uso: --limpar <owner/repo>}"
-    check_repo "$repo"
+    check_repo "$repo"; check_timeout
     limpar "$repo"
     exit ;;
   --conferir)
     repo="${2:?uso: --conferir <owner/repo>}"
-    check_repo "$repo"
+    check_repo "$repo"; check_timeout
     id="$(retry ruleset_id "$repo")" || die "não consegui ler os rulesets de $repo: a regra $RULESET PODE estar em evaluate. Repita o --conferir quando a API responder"
     [ -n "$id" ] || die "ruleset $RULESET não existe em $repo"
     ensure_active "$repo" "$id"; echo "$RULESET: active em $repo"
@@ -167,13 +188,14 @@ branch="${3:?uso: liberar-portao.sh <owner/repo> <sha> <branch>}"
 [[ "$sha_arg" =~ ^[0-9a-f]{40}$ ]] || die "passe o SHA completo de 40 caracteres (é o que o dono autoriza)"
 [[ "$branch" != "main" && "$branch" != "master" ]] || die "a branch precisa ser de PR, não a padrão"
 [[ ! "$branch" =~ ^(refs|heads)/ ]] || die "passe só o nome da branch, sem refs/heads/: $branch"
-check_repo "$repo"; check_origin "$repo"
+check_repo "$repo"; check_origin "$repo"; check_timeout
 
 id="$(ruleset_id "$repo")"
 [ -n "$id" ] || die "ruleset $RULESET não existe em $repo: aplique com github/apply-rulesets.sh $repo --pasta <perfil>"
 ensure_active "$repo" "$id"
 
 mostrar "$repo" "$sha_arg"
+[ "$branch" != "$padrao" ] || die "a branch precisa ser de PR, e $branch é a padrão de $repo"
 sha="$sha_arg"
 
 say "1/4 Variável $VAR=$sha"
@@ -184,7 +206,12 @@ else
 fi
 
 say "2/4 Regra de push em evaluate só durante o push"
-trap 'ensure_active "$repo" "$id"' EXIT INT TERM
+# Os três: só com EXIT, um segundo Ctrl-C mataria a volta para active, sem aviso. O sinal devolve a regra e fica
+# anotado; quem para o script é a conferência logo depois do push.
+interrupted=0
+trap 'ensure_active "$repo" "$id"' EXIT
+trap 'interrupted=130; ensure_active "$repo" "$id"' INT
+trap 'interrupted=143; ensure_active "$repo" "$id"' TERM
 set_enforcement "$repo" "$id" evaluate
 push_ok=true
 git push origin "$sha:refs/heads/$branch" || push_ok=false
@@ -192,6 +219,11 @@ git push origin "$sha:refs/heads/$branch" || push_ok=false
 set_enforcement "$repo" "$id" active || true
 ensure_active "$repo" "$id"
 trap - EXIT INT TERM
+if [ "$interrupted" != 0 ]; then
+  if $push_ok; then sent="a branch $branch já foi enviada"; else sent="o push não terminou"; fi
+  warn "interrompido: a regra está em active, $sent, e o PR não foi aberto. A variável continua com $sha"
+  exit "$interrupted"
+fi
 $push_ok || die "o push falhou; a regra já voltou para active e a variável continua com $sha"
 echo "  $RULESET: active de novo"
 
