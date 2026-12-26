@@ -109,3 +109,32 @@ test('--pasta inválida ou inexistente é recusada, sem chamar a API', () => {
     assert.equal(r.calls, '');
   }
 });
+
+/** O script recusa antes de chamar a API. */
+function refused(root, args, pattern) {
+  const r = apply(root, [REPO, ...args]);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, pattern);
+  assert.equal(r.calls, '');
+}
+
+test('--pasta que é link simbólico é recusada, para fora ou para dentro de rulesets/', () => {
+  const root = sandbox();
+  const outside = mkdtempSync(join(tmpdir(), 'fora-'));
+  cpSync(join(root, 'github/rulesets', PROFILE), outside, { recursive: true });
+  symlinkSync(outside, join(root, 'github/rulesets/para-fora'));
+  symlinkSync(PROFILE, join(root, 'github/rulesets/para-dentro'));
+  for (const name of ['para-fora', 'para-dentro']) refused(root, ['--pasta', name], /é um link simbólico/);
+});
+
+test('--pasta repetida é recusada, mesmo com o mesmo valor', () => {
+  const root = sandbox(['outro-perfil']);
+  for (const second of ['outro-perfil', PROFILE]) refused(root, ['--pasta', PROFILE, '--dry-run', '--pasta', second], /--pasta repetida/);
+});
+
+test('pasta sem nenhum .json é recusada com mensagem clara, com ou sem --pasta', () => {
+  const root = sandbox();
+  mkdirSync(join(root, 'github/rulesets/exemplo-app'));
+  writeFileSync(join(root, 'github/rulesets/exemplo-app/LEIAME.md'), 'x');
+  for (const args of [['--pasta', 'exemplo-app'], []]) refused(root, args, /exemplo-app não tem nenhum ruleset \(\.json\)\n$/);
+});

@@ -16,7 +16,9 @@ dry=false; enforcement=""; pasta=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=true ;;
-    --pasta) pasta="${2:?falta valor}"; shift ;;
+    --pasta)
+      [ -z "$pasta" ] || { echo "--pasta repetida: passe um perfil só" >&2; exit 2; }
+      pasta="${2:?falta valor}"; shift ;;
     --enforcement) enforcement="${2:?falta valor}"; shift ;;
     *) echo "argumento desconhecido: $1" >&2; exit 2 ;;
   esac
@@ -28,11 +30,13 @@ perfis() { (cd "$here/rulesets" && for d in */; do printf ' %s' "${d%/}"; done);
 if [ -n "$pasta" ]; then
   [[ "$pasta" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "--pasta inválida: $pasta (só letras, números, - e _)" >&2; exit 2; }
   dir="$here/rulesets/$pasta"
+  [ ! -L "$dir" ] || { echo "--pasta $pasta é um link simbólico: use a pasta de verdade" >&2; exit 2; }
   [ -d "$dir" ] || { echo "--pasta $pasta não existe. Perfis:$(perfis)" >&2; exit 2; }
 else
   dir="$here/rulesets/${repo#*/}"
   [ -d "$dir" ] || { echo "não há pasta de rulesets com o nome de $repo. Use --pasta <perfil>. Perfis:$(perfis)" >&2; exit 2; }
 fi
+compgen -G "$dir/*.json" >/dev/null || { echo "a pasta $dir não tem nenhum ruleset (.json)" >&2; exit 2; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 changed=0
