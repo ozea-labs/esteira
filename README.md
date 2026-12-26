@@ -204,12 +204,27 @@ Outro valor, inclusive vazio, é erro de uso e reprova. Na linha de comando:
 `gate/spec-node.sh`. O `php-app.yml` não tem a entrada.
 
 **O que muda ao subir o SHA da esteira, em qualquer modo, inclusive `off`** (vale também para o `php-app.yml`, que usa a
-mesma integridade):
+mesma integridade e o mesmo lint):
 
 - mais de um commit do PR criando a trava da change reprova com `LOCK_RECREATED`;
 - nome de arquivo ou de change com acento passa a ser lido direito. Um teste próprio com acento no nome deixa de dar um
   `LOCK_INCOMPLETE` falso. Um PR que edita arquivo com acento dentro de uma change arquivada passa a ser tratado como
   em qualquer outro arquivo dela: reprova, como já reprovava sem acento;
+- arquivo novo em `specs/` da change depois da trava reprova também quando nasce dentro de um commit de merge
+  (`LOCKED_FILE_ADDED`);
+- o leitor de specs segue a regra de cerca de código do OpenSpec fixado: cada cerca fecha só com o próprio tipo, com pelo
+  menos o mesmo tamanho e sozinha na linha, com qualquer recuo; linha que começa com três crases e tem outra adiante não
+  abre bloco. Também lê como ele seção e requisito com outra caixa ou espaçamento, BOM e fim de linha CR. Um cenário que
+  antes ficava escondido passa a ser cobrado;
+- a contagem de tarefas do `tasks.md` usa a mesma leitura de cerca e pode mudar: uma tarefa aberta que uma cerca escondia
+  pode dar `CHANGE_INCOMPLETE`;
+- cerca que não fecha até o fim do arquivo reprova (`FENCE_UNCLOSED`), em spec, proposal, design e tasks;
+- dentro das seções de requisitos, título de nível 4 que não seja `#### Scenario: …` dentro de um requisito reprova
+  (`SCN_BAD_HEADER`), porque para o OpenSpec qualquer `####` ali é cenário. O mesmo vale para título mais fundo logo
+  abaixo do requisito, que ele lê como cenário na spec viva. `####` seguido de tab ou de espaço não separável também
+  reprova, mesmo com `Scenario:` certo. Título dentro de uma cerca fechada é exemplo e passa;
+- **`FENCE_UNCLOSED` e `SCN_BAD_HEADER` valem para todas as specs vivas e todas as changes ativas, em qualquer PR**, e não
+  só para a change do PR. Uma cerca aberta numa spec viva reprova qualquer PR do repositório, mesmo sem change;
 - nome com quebra de linha sai numa linha só;
 - com várias bases de merge, some da saída de erro o aviso `multiple merge bases` do git.
 

@@ -22,6 +22,14 @@ function archivedPath(path, change) {
   return path.startsWith(prefix) ? path.slice(prefix.length) : null;
 }
 
+/** Path inside the folder of the change, active or archived, or null. */
+function changePath(path, change) {
+  const active = archivedPath(path, change);
+  if (active !== null) return active;
+  const m = path.match(/^openspec\/changes\/archive\/\d{4}-\d{2}-\d{2}-(.+?)\/(.+)$/);
+  return m && m[1] === change ? m[2] : null;
+}
+
 function isArchiveMove(from, to, change) {
   const rest = archivedPath(from, change);
   if (rest === null) return false;
@@ -32,12 +40,7 @@ function isArchiveMove(from, to, change) {
 /** True when `path` is something the lock protects (active or archived location). */
 function protectedPath(path, change, extra, suites) {
   if (inAcceptanceDir(path, suites) || extra.has(path)) return true;
-  const rel =
-    archivedPath(path, change) ??
-    (() => {
-      const m = path.match(/^openspec\/changes\/archive\/\d{4}-\d{2}-\d{2}-(.+?)\/(.+)$/);
-      return m && m[1] === change ? m[2] : null;
-    })();
+  const rel = changePath(path, change);
   if (rel === null) return false;
   return rel === 'proposal.md' || rel === LOCK_FILE || rel.startsWith('specs/');
 }
@@ -146,6 +149,17 @@ function lockedState({ root = '.', base, head, change }) {
     const content = atHead.read(path);
     if (content === null) out.push(violation('LOCKED_FILE_MISSING', `${path} is locked but missing at HEAD`, path));
     else if (sha256(content) !== hash) out.push(violation('LOCKED_HASH_HEAD', `${path} differs from the lock at HEAD`, path));
+  }
+
+  // 4. No spec beside the locked ones: step 2 does not see a file created
+  // inside a merge commit. Looks at every folder of the change, at HEAD.
+  const reported = new Set(out.map((v) => v.file));
+  for (const path of atHead.files(CHANGES_DIR)) {
+    const rel = changePath(path, change);
+    if (!rel?.startsWith('specs/') || atLock.read(path) !== null) continue;
+    const active = `${CHANGES_DIR}/${change}/${rel}`;
+    if (active in locked || reported.has(path) || reported.has(active)) continue;
+    out.push(violation('LOCKED_FILE_ADDED', `${path} is not in the lock: it was added after the lock commit ${lockCommit.slice(0, 8)}`, path));
   }
   return { lockCommit, violations: out };
 }

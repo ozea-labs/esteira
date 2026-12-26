@@ -19,9 +19,18 @@ function checkScenarioName(s, file, out, prefix) {
   return false;
 }
 
+/** What this file and OpenSpec could read as different scenarios is refused, never guessed. */
+function checkStructure(file, { openFence, badHeaders = [] }, out) {
+  if (openFence) out.push(violation('FENCE_UNCLOSED', 'this code fence never closes, so everything after it is ignored; close it with the same marker, at least as long, alone on the line', file, openFence));
+  for (const h of badHeaders) {
+    out.push(violation('SCN_BAD_HEADER', `"${h.text}" must be "#### Scenario: <ID> <name>" inside a requirement: OpenSpec takes any level-4 header there as a scenario`, file, h.line));
+  }
+}
+
 function lintLivingSpecs(specs, out, prefix) {
   const owners = new Map(); // id -> "capability/requirement"
   for (const spec of specs) {
+    checkStructure(spec.file, spec.parsed, out);
     for (const r of spec.parsed.requirements) {
       if (r.scenarios.length === 0) out.push(violation('REQ_NO_SCENARIO', `requirement "${r.name}" has no scenario`, spec.file, r.line));
       for (const s of r.scenarios) {
@@ -53,12 +62,17 @@ function lintChange(change, livingOwners, otherActiveIds, out, prefix) {
     out.push(violation('DESIGN_NO_SECURITY', 'design.md needs "## Security" with "- **Applies**: yes" or "- **Applies**: no - <reason>"', change.design.file, change.design.line));
   }
 
+  for (const doc of [change.proposal, change.design, { file: `${change.dir}/tasks.md`, ...change.tasks }]) {
+    if (doc) checkStructure(doc.file, doc, out);
+  }
+
   const examples = new Set((change.proposal?.examples ?? []).map((e) => e.id));
   const covered = new Set();
   const ids = new Map();
   let negatives = 0;
 
   for (const spec of change.specs) {
+    checkStructure(spec.file, spec.parsed, out);
     for (const r of spec.parsed.requirements) {
       if (r.op !== 'ADDED' && r.op !== 'MODIFIED') continue;
       if (r.scenarios.length === 0) out.push(violation('REQ_NO_SCENARIO', `requirement "${r.name}" has no scenario`, spec.file, r.line));
