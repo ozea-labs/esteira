@@ -138,3 +138,15 @@ test('pasta sem nenhum .json é recusada com mensagem clara, com ou sem --pasta'
   writeFileSync(join(root, 'github/rulesets/exemplo-app/LEIAME.md'), 'x');
   for (const args of [['--pasta', 'exemplo-app'], []]) refused(root, args, /exemplo-app não tem nenhum ruleset \(\.json\)\n$/);
 });
+
+test('sem --pasta, a pasta com o nome do repositório que é link simbólico é recusada', () => {
+  const root = sandbox();
+  symlinkSync(PROFILE, join(root, 'github/rulesets/exemplo-app'));
+  refused(root, [], /exemplo-app é um link simbólico/);
+});
+
+test('um .json que é link simbólico é recusado, ao lado de arquivos comuns, com ou sem --pasta', () => {
+  const root = sandbox(['exemplo-app']);
+  symlinkSync(join(root, 'github/rulesets', PROFILE, `${names[0]}.json`), join(root, 'github/rulesets/exemplo-app/z-link.json'));
+  for (const args of [['--pasta', 'exemplo-app'], []]) refused(root, args, /z-link\.json é um link simbólico/);
+});
