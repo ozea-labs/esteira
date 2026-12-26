@@ -169,3 +169,39 @@ test('(e) a failing prepare is an environment error, not a pass', () => {
   const { root, lockCommit } = lockedRepo();
   assert.throws(() => redAtLock({ root, lockCommit, change: 'add-demo', phpunit: FAKE_PHPUNIT, prepare: 'exit 3' }), /prepare command failed/);
 });
+
+/** Merges a side branch and writes `files` inside the merge commit itself. */
+function mergeWith(root, files) {
+  sh(root, 'git', ['checkout', '-q', '-b', 'side', 'HEAD~1']);
+  commit(root, 'side', { 'src/Side.php': '<?php\n' });
+  sh(root, 'git', ['checkout', '-q', '-']);
+  sh(root, 'git', ['merge', '-q', '--no-ff', '--no-commit', 'side']);
+  commit(root, 'merge', files);
+}
+
+test('a spec file created inside a merge commit after the lock, active or archived', () => {
+  const { root, base } = lockedRepo();
+  const extra = `${C}/specs/extra/spec.md`;
+  mergeWith(root, { [extra]: 'more scope\n' });
+  const v = integrity({ root, base, head: 'HEAD', change: 'add-demo' }).violations;
+  assert.deepEqual(v.map((x) => [x.code, x.file]), [['LOCKED_FILE_ADDED', extra]]);
+  sh(root, 'git', ['mv', C, 'openspec/changes/archive/2026-11-13-add-demo']);
+  commit(root, 'archive');
+  assert.equal(codes(integrity({ root, base, head: 'HEAD', change: 'add-demo' })).length, 1, 'the archive move does not hide it, nor report it twice');
+});
+
+test('a spec file created in the archived folder inside a merge commit', () => {
+  const { root, base } = lockedRepo();
+  const archived = 'openspec/changes/archive/2026-11-13-add-demo';
+  sh(root, 'git', ['mv', C, archived]);
+  commit(root, 'archive');
+  mergeWith(root, { [`${archived}/specs/extra/spec.md`]: 'more scope\n', [`${archived}/notes.md`]: 'free\n' });
+  const v = integrity({ root, base, head: 'HEAD', change: 'add-demo' }).violations;
+  assert.deepEqual(v.map((x) => [x.code, x.file]), [['LOCKED_FILE_ADDED', `${archived}/specs/extra/spec.md`]]);
+});
+
+test('merging the base, with the specs of other changes, is not a spec added after the lock', () => {
+  const { root, base } = lockedRepo();
+  mergeWith(root, { 'openspec/changes/archive/2026-11-01-other/specs/demo/spec.md': 'other\n', 'openspec/changes/other/specs/demo/spec.md': 'other\n' });
+  assert.deepEqual(integrity({ root, base, head: 'HEAD', change: 'add-demo' }).violations, []);
+});

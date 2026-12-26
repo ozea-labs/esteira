@@ -96,3 +96,77 @@ test('headers inside code fences are ignored', () => {
   const spec = SPEC.replace('### Requirement: Demo access', '```\n### Requirement: fenced\n#### Scenario: no id\n```\n\n### Requirement: Demo access');
   assert.deepEqual(run({ [`${C}/specs/demo/spec.md`]: spec }), []);
 });
+
+const F = '```';
+const TAIL = `
+#### Scenario: RCV-DEMO-003 hidden
+- **WHEN** x
+- **THEN** y
+`;
+const withSpec = (spec) => run({ [`${C}/specs/demo/spec.md`]: spec });
+
+test('a scenario after a closed fence is read, whatever the fence', () => {
+  for (const [name, block] of Object.entries({
+    'backticks inside tildes': `~~~text\n${F}\n~~~\n`,
+    'a shorter fence inside': `${F}${F}\n${F}\n${F}${F}\n`,
+    'a longer closing fence': `${F}\n${F}${F}\n`,
+    'an info string does not close': `${F}\n${F}js\n${F}\n`,
+    'inline code is not a fence': `${F}npm test${F}\n`,
+    'an indented fence': `      ${F}\nx\n      ${F}\n`,
+  })) {
+    // The hidden scenario has no Origin: seeing it is reporting that.
+    const v = withSpec(`${SPEC}\n${block}${TAIL}`);
+    assert.deepEqual(codes(v), ['SCN_NO_ORIGIN'], name);
+  }
+});
+
+test('a fence that never closes is refused, in any document of the change and in a living spec', () => {
+  const living = '## Purpose\nLiving demo.\n\n## Requirements\n\n### Requirement: Old\nThe system SHALL x.\n\n#### Scenario: RCV-OLD-001 old\n- x\n';
+  for (const [path, content] of Object.entries({
+    [`${C}/specs/demo/spec.md`]: SPEC,
+    [`${C}/proposal.md`]: PROPOSAL,
+    [`${C}/design.md`]: DESIGN,
+    [`${C}/tasks.md`]: '- [x] 1.1 a\n',
+    'openspec/specs/old/spec.md': living,
+  })) {
+    const v = run({ [path]: `${content}\n${F}js\n~~~\n` });
+    assert.deepEqual(v.map((x) => [x.code, x.file, x.line]), [['FENCE_UNCLOSED', path, content.split('\n').length + 1]]);
+  }
+});
+
+test('any other level-4 header in a requirement is refused', () => {
+  for (const header of ['#### Cenário: X', '#### RCV-DEMO-003 X', '#### Scenario RCV-DEMO-003 X', '#### scenario: RCV-DEMO-003 X', '####  Scenario: RCV-DEMO-003 X', '####\tScenario: RCV-DEMO-003 X', '#### Scenario:', '#### Notes']) {
+    const v = withSpec(`${SPEC}\n${header}\n- **WHEN** x\n- **THEN** y\n`);
+    assert.deepEqual(codes(v), ['SCN_BAD_HEADER'], header);
+    assert.equal(v[0].line, SPEC.split('\n').length + 1);
+  }
+  assert.deepEqual(withSpec(`${SPEC}\n##### Detail\ntext\n`), [], 'a deeper header inside a scenario is text');
+  assert.deepEqual(withSpec(`${SPEC}\n${F}\n#### Notes\n${F}\n`), [], 'a header inside a closed fence is an example');
+});
+
+test('a scenario header outside a requirement, or a deeper one right under it, is refused', () => {
+  const orphan = SPEC.replace('### Requirement: Demo access', '#### Scenario: RCV-DEMO-009 orphan\n\n### Requirement: Demo access');
+  assert.deepEqual(codes(withSpec(orphan)), ['SCN_BAD_HEADER']);
+  const deeper = SPEC.replace('#### Scenario: RCV-DEMO-001', '##### Scenario: RCV-DEMO-009 deeper\n\n#### Scenario: RCV-DEMO-001');
+  assert.deepEqual(codes(withSpec(deeper)), ['SCN_BAD_HEADER']);
+  const removed = `${SPEC}\n## REMOVED Requirements\n\n### Requirement: Gone\n\n#### Reason\nold\n`;
+  assert.deepEqual(withSpec(removed), [], 'a removed requirement has no scenario to test');
+});
+
+test('in a living spec a deeper header under any "### " is refused: OpenSpec takes it as a scenario', () => {
+  const living = '## Purpose\nLiving demo.\n\n## Requirements\n\n### Requirement: Old\nThe system SHALL x.\n\n#### Scenario: RCV-OLD-001 old\n- x\n\n### Notes\n\n##### Scenario: hidden\n- x\n';
+  assert.deepEqual(codes(run({ 'openspec/specs/old/spec.md': living })), ['SCN_BAD_HEADER']);
+});
+
+test('sections and requirements are read with the leniency of OpenSpec', () => {
+  for (const [name, spec] of Object.entries({
+    'section in lower case': SPEC.replace('ADDED', 'added'),
+    'section with two spaces and closing marks': SPEC.replace('## ADDED Requirements', '##  ADDED Requirements ##'),
+    'requirement in lower case': SPEC.replace('### Requirement:', '###requirement:'),
+    'BOM': `\ufeff${SPEC.replace(/## Purpose\n.*\n\n/, '')}`,
+    'CR line endings': SPEC.replaceAll('\n', '\r'),
+  })) {
+    assert.deepEqual(withSpec(spec), [], name);
+    assert.deepEqual(codes(withSpec(spec.replace('RCV-DEMO-001 ', ''))), ['SCN_NO_ID'], name);
+  }
+});
