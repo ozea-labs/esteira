@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lockHasTests, lockedFiles } from './lock.mjs';
 import { runAcceptance } from './lib/phpunit.mjs';
-import { CHANGES_DIR, LOCK_FILE, acceptanceSuitesFor, deltaScenarios, git, gitTree, inAcceptanceDir, loadChange, locateChange, sha256 } from './lib/repo.mjs';
+import { CHANGES_DIR, LOCK_FILE, acceptanceSuitesFor, changeFolders, deltaScenarios, git, gitTree, inAcceptanceDir, loadChange, locateChange, sha256 } from './lib/repo.mjs';
 import { UsageError, parseArgs, printViolations, printable, runCli, violation } from './lib/report.mjs';
 
 /** Archived counterpart of an active-change path, or null. */
@@ -142,6 +142,10 @@ function lockedState({ root = '.', base, head, change }) {
 
   // 3. HEAD still has exactly the locked content (at its active or archived path).
   const atHead = gitTree(root, head);
+  const folders = changeFolders(atHead, change);
+  if (folders.length > 1) {
+    out.push(violation('CHANGE_FOLDER_REPEATED', `${change} has ${folders.length} folders at HEAD (${folders.join(', ')}); a change has one, and each reader could pick a different one`, folders.at(-1)));
+  }
   const located = locateChange(atHead, change);
   for (const [f, hash] of Object.entries(locked)) {
     const rel = archivedPath(f, change);
@@ -150,6 +154,11 @@ function lockedState({ root = '.', base, head, change }) {
     if (content === null) out.push(violation('LOCKED_FILE_MISSING', `${path} is locked but missing at HEAD`, path));
     else if (sha256(content) !== hash) out.push(violation('LOCKED_HASH_HEAD', `${path} differs from the lock at HEAD`, path));
   }
+  // The lock itself: step 2 does not see it rewritten inside a merge commit.
+  const headLock = `${located?.dir ?? `${CHANGES_DIR}/${change}`}/${LOCK_FILE}`;
+  const lockAtHead = atHead.read(headLock);
+  if (lockAtHead === null) out.push(violation('LOCKED_FILE_MISSING', `${headLock} is the lock and is missing at HEAD`, headLock));
+  else if (!lockAtHead.equals(atLock.read(lockPath))) out.push(violation('LOCKED_HASH_HEAD', `${headLock} differs from the lock commit ${lockCommit.slice(0, 8)}`, headLock));
 
   // 4. No spec beside the locked ones: step 2 does not see a file created
   // inside a merge commit. Looks at every folder of the change, at HEAD.

@@ -225,6 +225,17 @@ mesma integridade e o mesmo lint):
   reprova, mesmo com `Scenario:` certo. Título dentro de uma cerca fechada é exemplo e passa;
 - **`FENCE_UNCLOSED` e `SCN_BAD_HEADER` valem para todas as specs vivas e todas as changes ativas, em qualquer PR**, e não
   só para a change do PR. Uma cerca aberta numa spec viva reprova qualquer PR do repositório, mesmo sem change;
+- em toda a pasta `openspec/` (specs, changes, `ozea.json`, `config.yaml` e o que mais houver), e no lugar dela, só entra
+  arquivo comum: link simbólico e submódulo reprovam (`ENTRY_NOT_A_FILE`), no disco e no commit, **em qualquer PR do
+  repositório, mesmo sem change**. O OpenSpec segue um `spec.md` que é link, e o cenário iria para a spec viva sem ninguém
+  o cobrar; num `ozea.json` que é link, o git lê o texto do destino e o disco lê o arquivo apontado, e cada conferência
+  poderia olhar uma pasta de aceite diferente;
+- a change entregue com mais de uma pasta no head reprova (`CHANGE_FOLDER_REPEATED`): ativa e arquivada, duas datas, ou
+  uma arquivada sem data. Reusar o nome de uma change já arquivada também cai aqui. Pasta arquivada com a
+  data em outro formato (`2026-1-5-`, `20260105-`, `v2-`) não é reconhecida: passa em `off` e reprova em `enforce`
+  (`CHANGE_FOLDER_INVALID`);
+- a trava no head tem de ser idêntica à do commit que a criou, mesmo quando muda dentro de um commit de merge
+  (`LOCKED_HASH_HEAD`; apagada, `LOCKED_FILE_MISSING`). Idêntica inclui o fim de linha: a mesma trava em CRLF reprova. Reabrir os testes reescrevendo a branch continua valendo;
 - nome com quebra de linha sai numa linha só;
 - com várias bases de merge, some da saída de erro o aviso `multiple merge bases` do git.
 
