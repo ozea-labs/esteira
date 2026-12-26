@@ -65,6 +65,17 @@ test('a malformed ozea.json is refused', () => {
   assert.throws(() => normalizeProject([]), /JSON object/);
 });
 
+const JAVA = { scenarioPrefix: 'EXP', acceptance: [{ name: 'app', dir: 'src/test/java/acceptance/{Change}', runner: 'junit' }], private: ['src/main/**'] };
+const JAVA_TEST = 'src/test/java/acceptance/AddDemo/DemoTest.java';
+
+test('junit is a runner, alone or beside the others; an unknown name is refused', () => {
+  assert.deepEqual(acceptanceSuites(normalizeProject(JAVA), 'add-demo'), [{ name: 'app', runner: 'junit', dir: 'src/test/java/acceptance/AddDemo' }]);
+  assert.deepEqual(normalizeProject({ ...GM, acceptance: [...GM.acceptance, ...JAVA.acceptance] }).acceptance.map((s) => s.runner), ['phpunit', 'playwright', 'junit']);
+  for (const runner of ['JUnit', 'junit5', 'surefire', '', undefined]) {
+    assert.throws(() => normalizeProject({ ...JAVA, acceptance: [{ ...JAVA.acceptance[0], runner }] }), /runner must be one of phpunit, playwright, junit/);
+  }
+});
+
 test('lint uses the project prefix', () => {
   const root = tempDir();
   writeFiles(root, gmFiles());
@@ -136,6 +147,46 @@ test('redAtLock refuses a non-PHPUnit suite instead of ignoring it', () => {
   const { root, lockCommit } = lockedGmRepo();
   assert.throws(() => redAtLock({ root, lockCommit, change: 'add-demo', phpunit: FAKE_PHPUNIT }), /--no-tests/);
   assert.equal(sh(root, 'git', ['worktree', 'list']).trim().split('\n').length, 1);
+});
+
+/** base -> spec -> lock -> implementation of a Java project, with `project` as its ozea.json. */
+function lockedJavaRepo(project = JAVA) {
+  const old = 'src/test/java/acceptance/OldTicket/OldTest.java';
+  const { root, base } = initRepo({ 'openspec/config.yaml': 'schema: spec-driven\n', 'openspec/changes/archive/.gitkeep': '', 'openspec/specs/.gitkeep': '', 'openspec/ozea.json': `${JSON.stringify(project)}\n`, [old]: 'class OldTest {}\n' });
+  const files = Object.fromEntries(Object.entries(gmFiles()).map(([k, v]) => [k, v.replaceAll('GM-DEMO-', 'EXP-DEMO-')]));
+  commit(root, 'spec', { ...files, 'openspec/ozea.json': `${JSON.stringify(project)}\n`, [JAVA_TEST]: 'class DemoTest {}\n' });
+  const { lock } = buildLock(fsTree(root), 'add-demo');
+  commit(root, 'lock', { [`${C}/.spec-lock.json`]: `${JSON.stringify(lock, null, 2)}\n` });
+  commit(root, 'implement', { 'src/main/java/Demo.java': 'class Demo {}\n', [`${C}/tasks.md`]: '## 1. Demo\n\n- [x] 1.1 Build the demo\n' });
+  return { root, base, old };
+}
+
+test('a junit project goes through the light gate, which protects its tests like the others', () => {
+  const run = ({ root, base }) => check({ root, base, head: 'HEAD', noTests: true, openspec: OPENSPEC, acceptanceScopeMode: 'enforce' });
+  const good = lockedJavaRepo();
+  archived(good.root);
+  assert.deepEqual(Object.values(run(good)).flat(), []);
+  const own = lockedJavaRepo();
+  commit(own.root, 'weaken', { [JAVA_TEST]: '@Disabled class DemoTest {}\n' });
+  archived(own.root);
+  assert.deepEqual(codes(run(own)['spec-integrity']), ['LOCKED_HASH_HEAD', 'LOCKED_PATH_CHANGED']);
+  const other = lockedJavaRepo();
+  commit(other.root, 'weaken another ticket', { [other.old]: '@Disabled class OldTest {}\n' });
+  archived(other.root);
+  assert.deepEqual(codes(run(other)['spec-acceptance-scope']), ['ACCEPTANCE_OUT_OF_SCOPE']);
+});
+
+test('--phpunit with a junit suite is refused, also beside a phpunit one', () => {
+  const mixed = { ...JAVA, acceptance: [...JAVA.acceptance, { name: 'php', dir: 'tests/Acceptance/{Change}', runner: 'phpunit' }] };
+  for (const project of [JAVA, mixed]) {
+    const { root, base } = lockedJavaRepo(project);
+    archived(root);
+    assert.throws(() => check({ root, base, head: 'HEAD', phpunit: FAKE_PHPUNIT, openspec: OPENSPEC }), /only PHPUnit acceptance suites; app \(junit\).*--no-tests/);
+    const r = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'conformance.mjs'), '--change', 'add-demo', '--root', root, '--phpunit', FAKE_PHPUNIT], { encoding: 'utf8' });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /app \(junit\).*--no-tests/);
+    assert.deepEqual(codes(check({ root, base, head: 'HEAD', openspec: OPENSPEC })['spec-conformance']), ['CONFORMANCE_NOT_RUN']);
+  }
 });
 
 function archived(root) {

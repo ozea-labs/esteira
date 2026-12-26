@@ -18,7 +18,8 @@
 // acceptance folders after the tests were locked.
 
 export const PROJECT_FILE = 'openspec/ozea.json';
-export const RUNNERS = ['phpunit', 'playwright'];
+// The CI runs only phpunit; the factory measures the others (see phpunitSuites).
+export const RUNNERS = ['phpunit', 'playwright', 'junit'];
 
 export const DEFAULT_PROJECT = Object.freeze({
   scenarioPrefix: 'RCV',
