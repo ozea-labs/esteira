@@ -1,5 +1,5 @@
 // Per-project settings (openspec/ozea.json): scenario prefix, acceptance
-// suites and their lock, for a consumer other than the Receivables.
+// suites and their lock, for a consumer that does not use the defaults.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -42,7 +42,7 @@ function gmFiles(overrides = {}) {
 }
 const codes = (violations) => violations.map((v) => v.code).sort();
 
-test('without ozea.json the defaults are the Receivables ones', () => {
+test('without ozea.json the defaults apply', () => {
   const root = tempDir();
   assert.equal(loadProject(fsTree(root)), DEFAULT_PROJECT);
   assert.deepEqual(acceptanceSuites(DEFAULT_PROJECT, 'add-demo'), [{ name: 'acceptance', runner: 'phpunit', dir: 'tests/Acceptance/AddDemo' }]);
@@ -124,7 +124,7 @@ test('lock.mjs: a change may test through one suite only, but needs at least one
 /** base -> spec -> lock (both suites) -> implementation. */
 function lockedGmRepo() {
   const { root, base } = initRepo({ 'openspec/config.yaml': 'schema: spec-driven\n', 'openspec/changes/archive/.gitkeep': '', 'openspec/specs/.gitkeep': '' });
-  sh(root, 'git', ['checkout', '-q', '-b', 'fabrica/gm-1']);
+  sh(root, 'git', ['checkout', '-q', '-b', 'fabrica/ab-1']);
   commit(root, 'spec', gmFiles());
   writeFiles(root, { [API_TEST]: '<?php\n', [WEB_TEST]: "test('GM-DEMO-001 @scenario:GM-DEMO-001', () => {});\n" });
   const { lock } = buildLock(fsTree(root), 'add-demo');
