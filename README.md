@@ -216,10 +216,15 @@ mesma integridade e o mesmo lint):
   menos o mesmo tamanho e sozinha na linha, com qualquer recuo; linha que começa com três crases e tem outra adiante não
   abre bloco. Também lê como ele seção e requisito com outra caixa ou espaçamento, BOM e fim de linha CR. Um cenário que
   antes ficava escondido passa a ser cobrado;
+- a contagem de tarefas do `tasks.md` usa a mesma leitura de cerca e pode mudar: uma tarefa aberta que uma cerca escondia
+  pode dar `CHANGE_INCOMPLETE`;
 - cerca que não fecha até o fim do arquivo reprova (`FENCE_UNCLOSED`), em spec, proposal, design e tasks;
 - dentro das seções de requisitos, título de nível 4 que não seja `#### Scenario: …` dentro de um requisito reprova
   (`SCN_BAD_HEADER`), porque para o OpenSpec qualquer `####` ali é cenário. O mesmo vale para título mais fundo logo
-  abaixo do requisito, que ele lê como cenário na spec viva. Título dentro de uma cerca fechada é exemplo e passa;
+  abaixo do requisito, que ele lê como cenário na spec viva. `####` seguido de tab ou de espaço não separável também
+  reprova, mesmo com `Scenario:` certo. Título dentro de uma cerca fechada é exemplo e passa;
+- **`FENCE_UNCLOSED` e `SCN_BAD_HEADER` valem para todas as specs vivas e todas as changes ativas, em qualquer PR**, e não
+  só para a change do PR. Uma cerca aberta numa spec viva reprova qualquer PR do repositório, mesmo sem change;
 - nome com quebra de linha sai numa linha só;
 - com várias bases de merge, some da saída de erro o aviso `multiple merge bases` do git.
 
