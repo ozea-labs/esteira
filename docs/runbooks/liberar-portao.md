@@ -39,6 +39,8 @@ Claude Code, não o modelo. Sem ninguém para responder, o comando não roda.
    bash <esteira>/github/liberar-portao.sh --mostrar ozea-labs/<repo> <sha>
    ```
 
+   Rode na raiz do checkout do consumidor. O `--mostrar` e a liberação param se o `origin` da pasta não for o
+   repositório do comando.
    Copie para o dono a lista de caminhos e o diff. Diga o SHA completo.
 3. **Pedir a autorização** com uma frase objetiva: "Libero o commit `<sha>` em `<repo>`, que muda `<caminhos>`?".
 4. **Liberar** (o cliente abre o diálogo de permissão; o dono aprova o comando com aquele SHA):
@@ -64,6 +66,8 @@ Claude Code, não o modelo. Sem ninguém para responder, o comando não roda.
 | O script parou no meio | Rode `liberar-portao.sh --conferir ozea-labs/<repo>`. Ele põe a regra em `active` se não estiver. Toda execução também confere isso antes de começar |
 | `git push` recusado com a regra em `evaluate` | Não é a regra de push: veja a mensagem (proteção de branch, credencial). A regra já voltou a `active` |
 | `integrity` reprova com o SHA liberado | O head do PR não é o SHA liberado (rebase, commit novo). Volte ao passo 2 com o SHA novo |
+| "o origin desta pasta não é…" | Pasta errada ou nome trocado. Nada foi mudado: vá para a raiz do checkout certo e repita |
+| `--limpar` diz que não conseguiu apagar a variável | Ela pode continuar valendo. Rode o `gh api` da mensagem; resolva a causa (rede, permissão, nome) e repita o `--limpar` |
 | A variável ficou com um SHA antigo | Inofensivo: vale só para aquele commit. Apague com `--limpar` |
 
 ## Mudar a lista ou os rulesets

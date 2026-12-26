@@ -7,6 +7,9 @@
 #   liberar-portao.sh --limpar <owner/repo>                        apaga a variável depois do merge
 #   liberar-portao.sh --conferir <owner/repo>                      põe a regra de push em active se não estiver
 #
+# --mostrar e a liberação param se o `origin` desta pasta não for <owner/repo>: o commit sai daqui e a regra muda lá.
+# --limpar só diz que a variável não existe quando a API confirma; em qualquer outra falha sai com código diferente de 0.
+#
 # Precisa do token do dono (administração do repositório). O hook do Claude Code devolve "ask" para
 # este script fora do --mostrar: quem autoriza é o dono, no diálogo do cliente, vendo o SHA no comando.
 set -euo pipefail
@@ -15,7 +18,36 @@ RULESET=portao-do-agente
 VAR=PORTAO_LIBERADO_SHA
 
 say() { printf '\033[1;36m==> %s\033[0m\n' "$*"; }
-die() { printf '\033[1;31mERRO:\033[0m %s\n' "$*" >&2; exit 1; }
+warn() { printf '\033[1;31mERRO:\033[0m %s\n' "$*" >&2; }
+die() { warn "$@"; exit 1; }
+
+# O nome vira endereço da API, inclusive em chamadas que escrevem. Mesma regra do apply-rulesets.sh.
+check_repo() {
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && ! "/$1/" =~ /\.\.?/ ]] || die "repositório inválido: $1 (esperado <owner/repo>)"
+}
+
+# <owner/repo> de um endereço do GitHub, em minúsculas; vazio se não for um. No SSH o host pode ser um apelido.
+repo_of_url() {
+  local url="$1" path=""
+  if [[ "$url" =~ ^https://([^/@]*@)?(www\.)?github\.com(:443)?/(.+)$ ]]; then path="${BASH_REMATCH[4]}"
+  elif [[ "$url" =~ ^ssh://[^/]+/(.+)$ ]]; then path="${BASH_REMATCH[1]}"
+  elif [[ "$url" =~ ^[^/:]+:/?([^/].*)$ ]]; then path="${BASH_REMATCH[1]}"
+  fi
+  path="${path%/}"; path="${path%.git}"
+  [[ "$path" =~ ^[^/]+/[^/]+$ ]] && printf '%s' "${path,,}"
+  return 0
+}
+
+# O fetch e o push usam o origin desta pasta; a variável e a regra, o argumento. Os dois têm de ser o mesmo repositório.
+check_origin() {
+  local repo="$1" urls url
+  urls="$(git remote get-url --all origin 2>/dev/null && git remote get-url --push --all origin 2>/dev/null)" \
+    || die "esta pasta não tem um remoto origin: rode na raiz do checkout de $repo"
+  while IFS= read -r url; do
+    [ "$(repo_of_url "$url")" = "${repo,,}" ] \
+      || die "o origin desta pasta não é $repo: origin = $(sed -E 's#//[^/@]*@#//#' <<<"$url"), argumento = $repo. Nada foi mudado; rode na raiz do checkout de $repo"
+  done <<<"$urls"
+}
 
 ruleset_id() { gh api "repos/$1/rulesets" --paginate --jq ".[] | select(.name == \"$RULESET\") | .id" | head -1; }
 enforcement() { gh api "repos/$1/rulesets/$2" --jq .enforcement; }
@@ -59,17 +91,46 @@ mostrar() {
   git --no-pager diff "$(git merge-base "$base" "$sha")" "$sha" -- "${list[@]}"
 }
 
+limpar() {
+  local repo="$1" id err failed=0
+  if err="$(gh api --method DELETE "repos/$repo/actions/variables/$VAR" 2>&1 >/dev/null)"; then
+    echo "$VAR apagada"
+  # O GitHub também responde 404 a quem não enxerga o repositório ou a variável: só vale com administração confirmada.
+  elif [[ "$err" == *"(HTTP 404)"* ]] && [ "$(gh api "repos/$repo" --jq .permissions.admin 2>/dev/null)" = true ]; then
+    echo "$VAR já não existia"
+  else
+    failed=1
+    warn "não consegui apagar $VAR em $repo: ${err:-sem mensagem do gh}
+      A variável PODE continuar valendo, e o commit liberado continua passando.
+      Confira com: gh api repos/$repo/actions/variables/$VAR"
+  fi
+  # A regra é conferida mesmo quando a variável falhou.
+  if ! id="$(ruleset_id "$repo")"; then
+    failed=1
+    warn "não consegui ler os rulesets de $repo: $RULESET pode não estar em active. Confira com: liberar-portao.sh --conferir $repo"
+  elif [ -z "$id" ]; then
+    failed=1
+    warn "ruleset $RULESET não existe em $repo: não há regra de push para conferir. Aplique com github/apply-rulesets.sh $repo --pasta <perfil>"
+  else
+    ensure_active "$repo" "$id"
+  fi
+  return "$failed"
+}
+
 case "${1:-}" in
   --mostrar)
-    mostrar "${2:?uso: --mostrar <owner/repo> <sha>}" "${3:?uso: --mostrar <owner/repo> <sha>}"
+    : "${2:?uso: --mostrar <owner/repo> <sha>}" "${3:?uso: --mostrar <owner/repo> <sha>}"
+    check_repo "$2"; check_origin "$2"
+    mostrar "$2" "$3"
     exit 0 ;;
   --limpar)
     repo="${2:?uso: --limpar <owner/repo>}"
-    gh api --method DELETE "repos/$repo/actions/variables/$VAR" 2>/dev/null && echo "$VAR apagada" || echo "$VAR já não existia"
-    id="$(ruleset_id "$repo")"; [ -n "$id" ] && ensure_active "$repo" "$id"
-    exit 0 ;;
+    check_repo "$repo"
+    limpar "$repo"
+    exit ;;
   --conferir)
     repo="${2:?uso: --conferir <owner/repo>}"
+    check_repo "$repo"
     id="$(ruleset_id "$repo")"; [ -n "$id" ] || die "ruleset $RULESET não existe em $repo"
     ensure_active "$repo" "$id"; echo "$RULESET: active"
     exit 0 ;;
@@ -80,6 +141,7 @@ sha_arg="${2:?uso: liberar-portao.sh <owner/repo> <sha> <branch>}"
 branch="${3:?uso: liberar-portao.sh <owner/repo> <sha> <branch>}"
 [[ "$sha_arg" =~ ^[0-9a-f]{40}$ ]] || die "passe o SHA completo de 40 caracteres (é o que o dono autoriza)"
 [[ "$branch" != "main" && "$branch" != "master" ]] || die "a branch precisa ser de PR, não a padrão"
+check_repo "$repo"; check_origin "$repo"
 
 id="$(ruleset_id "$repo")"
 [ -n "$id" ] || die "ruleset $RULESET não existe em $repo: aplique com github/apply-rulesets.sh $repo --pasta <perfil>"
