@@ -22,7 +22,7 @@ test('AC1: package.json pins the exact version and the lock has integrity', () =
 test('AC3: the Ozea rules reach every artifact instruction, without config warnings', () => {
   const root = tempDir();
   writeFiles(root, validFiles());
-  // As regras da Ozea moram no openspec/config.yaml de cada consumidor; aqui, a cópia do Receivables.
+  // As regras da Ozea moram no openspec/config.yaml de cada consumidor; aqui, uma configuração de exemplo.
   copyFileSync(join(FIXTURES, 'openspec-config.yaml'), join(root, 'openspec/config.yaml'));
   const expected = {
     proposal: [/## Examples/, /EX-n/, /Open questions/],

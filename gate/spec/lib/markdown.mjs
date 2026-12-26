@@ -5,7 +5,7 @@
 
 import { DEFAULT_PROJECT, scenarioIdPattern } from './project.mjs';
 
-/** Scenario ID of the default project (Receivables); other prefixes come from openspec/ozea.json. */
+/** Scenario ID of the default project; other prefixes come from openspec/ozea.json. */
 export const SCENARIO_ID = scenarioIdPattern(DEFAULT_PROJECT.scenarioPrefix);
 // What OpenSpec reads as structure, with the leniency of its delta reader
 // (core/parsers/requirement-blocks.js): a header it accepts and this file

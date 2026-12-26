@@ -93,7 +93,7 @@ export function gitTree(root, rev) {
   };
 }
 
-/** Acceptance folder of the default project (Receivables): tests/Acceptance/<ChangeInPascalCase>. */
+/** Acceptance folder of the default project: tests/Acceptance/<ChangeInPascalCase>. */
 export function acceptanceDirFor(changeName) {
   return `${ACCEPTANCE_DIR}/${pascalCase(changeName)}`;
 }
