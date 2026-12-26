@@ -1,7 +1,7 @@
 // liberar-portao.sh com `gh` falso e um origin local. O PATH dos testes só tem as ferramentas listadas em TOOLS: o `gh`
 // de verdade não é alcançável, e o git só fala o protocolo de arquivo (GIT_ALLOW_PROTOCOL).
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -17,6 +17,9 @@ const which = (tool) => execFileSync('bash', ['-c', `type -P ${tool}`], { encodi
 
 // Guarda o estado do repositório de mentira em FAKE_DIR/state.json e cada chamada em FAKE_DIR/calls.
 // state.fail: { "<METHOD> <final do caminho>": "<mensagem de erro>" }.
+// state.outage: a rede cai nas próximas <times> chamadas feitas com a regra em evaluate (999 = não volta).
+// state.stuck: o PUT da regra responde bem e não muda nada. state.deaf: depois de um PUT, a regra não é mais legível.
+// state.lost: o próximo PUT da regra vale, mas a resposta se perde.
 const FAKE_GH = `#!${process.execPath}
 const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
 const file = process.env.FAKE_DIR + '/state.json';
@@ -30,8 +33,9 @@ const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 
 const path = args.find((a) => a.startsWith('repos/'));
 const field = (k) => args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
 for (const [k, m] of Object.entries(s.fail ?? {})) { const [verb, end] = k.split(' '); if (verb === method && path.endsWith(end)) fail(m); }
+if (s.outage > 0 && s.enforcement === 'evaluate') { s.outage -= 1; fail('error connecting to api.github.com'); }
 if (path.endsWith('/rulesets')) out(s.ruleset ? 7 : undefined);
-if (path.endsWith('/rulesets/7')) { if (method === 'PUT') s.enforcement = field('enforcement'); out(s.enforcement); }
+if (path.endsWith('/rulesets/7')) { if (method === 'PUT') { if (!s.stuck) s.enforcement = field('enforcement'); s.put = true; } else if (s.deaf && s.put) fail('error connecting to api.github.com'); if (s.lost && method === 'PUT') { s.lost = false; fail('error connecting to api.github.com'); } out(s.enforcement); }
 if (path.endsWith('/variables')) { s.variable = field('value'); out(); }
 if (path.includes('/variables/')) {
   if (s.variable === null) fail('gh: Not Found (HTTP 404)');
@@ -73,13 +77,18 @@ function sandbox({ url = SSH, state = {} } = {}) {
   for (const tool of TOOLS) symlinkSync(which(tool), join(bin, tool));
   writeFileSync(join(bin, 'gh'), FAKE_GH, { mode: 0o755 });
   writeFileSync(join(bin, 'git'), FAKE_GIT(real), { mode: 0o755 });
+  writeFileSync(join(bin, 'sleep'), `#!${which('bash')}\necho "sleep $1" >> "$FAKE_DIR/calls"\n`, { mode: 0o755 });
   writeFileSync(join(dir, 'state.json'), JSON.stringify({ enforcement: 'active', variable: null, ruleset: true, admin: true, ...state }));
   return { dir, work, url, sha: git('rev-parse', 'HEAD'), git };
 }
 
+const environment = (box) => ({ PATH: join(box.dir, 'bin'), HOME: box.dir, TMPDIR: tmpdir(), FAKE_DIR: box.dir, FAKE_URL: box.url ?? 'nenhum', GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_TERMINAL_PROMPT: '0' });
+
 function run(box, args, script = SCRIPT) {
-  const env = { PATH: join(box.dir, 'bin'), HOME: box.dir, TMPDIR: tmpdir(), FAKE_DIR: box.dir, FAKE_URL: box.url ?? 'nenhum', GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_TERMINAL_PROMPT: '0' };
-  const r = spawnSync(join(box.dir, 'bin/bash'), [script, ...args], { cwd: box.work, encoding: 'utf8', env });
+  return result(box, spawnSync(join(box.dir, 'bin/bash'), [script, ...args], { cwd: box.work, encoding: 'utf8', env: environment(box) }));
+}
+
+function result(box, r) {
   const calls = existsSync(join(box.dir, 'calls')) ? readFileSync(join(box.dir, 'calls'), 'utf8').split('\n').filter(Boolean) : [];
   return { status: r.status, stdout: r.stdout, stderr: r.stderr, calls, gh: calls.filter((c) => c.startsWith('gh ')), state: JSON.parse(readFileSync(join(box.dir, 'state.json'), 'utf8')) };
 }
@@ -119,17 +128,18 @@ test('--conferir põe a regra em active', () => {
   const r = run(sandbox({ state: { enforcement: 'evaluate' } }), ['--conferir', REPO]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.state.enforcement, 'active');
+  assert.match(r.stdout, /^portao-do-agente: active em exemplo\/exemplo-app$/m);
 });
 
 test('--limpar: apagada, e "já não existia" só com a administração confirmada', () => {
   const done = run(sandbox({ state: { variable: 'x', enforcement: 'evaluate' } }), ['--limpar', REPO]);
   assert.equal(done.status, 0, done.stderr);
-  assert.match(done.stdout, new RegExp(`^${VAR} apagada$`, 'm'));
+  assert.match(done.stdout, new RegExp(`^${VAR} apagada em ${REPO}$`, 'm'));
   assert.equal(done.state.variable, null);
   assert.equal(done.state.enforcement, 'active');
   const gone = run(sandbox(), ['--limpar', REPO]);
   assert.equal(gone.status, 0, gone.stderr);
-  assert.match(gone.stdout, /já não existia/);
+  assert.match(gone.stdout, /já não existia em exemplo\/exemplo-app/);
 });
 
 test('--limpar: qualquer outra falha avisa que a variável pode valer, sai com erro e ainda confere a regra', () => {
@@ -174,7 +184,8 @@ test('repositório em formato inválido é recusado em todos os modos, sem nenhu
 });
 
 test('origin igual ao argumento é aceito por SSH e por HTTPS, com e sem .git', () => {
-  for (const url of [SSH, `git@github.com:${REPO}`, `apelido:${REPO}.git`, `git@github.com-trabalho:${REPO}`, `ssh://git@github.com/${REPO}.git`, `ssh://git@ssh.github.com:443/${REPO}`, `https://github.com/${REPO}.git`, `https://github.com/${REPO}`, `https://github.com/${REPO}/`, `https://alguem:segredo@github.com/${REPO}.git`, 'https://github.com/Exemplo/Exemplo-App.git']) {
+  for (const url of [SSH, `git@github.com:${REPO}`, `apelido:${REPO}.git`, `git@github.com-trabalho:${REPO}`, `ssh://git@github.com/${REPO}.git`, `ssh://git@ssh.github.com:443/${REPO}`, `https://github.com/${REPO}.git`, `https://github.com/${REPO}`, `https://github.com/${REPO}/`, `https://alguem:segredo@github.com/${REPO}.git`, 'https://github.com/Exemplo/Exemplo-App.git',
+    `https://GitHub.com/${REPO}`, `HTTPS://github.com/${REPO}`, `http://github.com/${REPO}.git`, `git://github.com/${REPO}.git`, `https://github.com//${REPO}`, 'https://github.com/exemplo//exemplo-app//', `ssh://git@github.com//${REPO}.git`, `git@GITHUB.com:/${REPO}`, `https://u:SE@GREDO@github.com/${REPO}`]) {
     const box = sandbox({ url });
     const r = run(box, ['--mostrar', REPO, box.sha]);
     assert.equal(r.status, 0, `${url}: ${r.stderr}`);
@@ -191,13 +202,112 @@ test('origin diferente, ausente ou só no push para a liberação e o --mostrar 
       assert.ok(r.calls.every((c) => c.startsWith('git remote get-url')), r.calls.join('\n'));
     }
   };
-  for (const url of ['git@github.com:exemplo/outro-app.git', 'https://github.com/outro/exemplo-app', `https://exemplo.invalid/${REPO}.git`, `https://github.com/${REPO}/extra`, `https://github.com.exemplo.invalid/${REPO}`, `/srv/${REPO}`, `../${REPO}`]) {
+  for (const url of ['git@github.com:exemplo/outro-app.git', 'https://github.com/outro/exemplo-app', `https://exemplo.invalid/${REPO}.git`, `https://github.com/${REPO}/extra`, `https://github.com.exemplo.invalid/${REPO}`, `https://githubXcom/${REPO}`, `git://exemplo.invalid/${REPO}`, `/srv/${REPO}`, `../${REPO}`]) {
     stopped(sandbox({ url }), new RegExp(`o origin desta pasta não é ${REPO}: origin = ${url.replace(/[.+?/]/g, '\\$&')}, argumento = ${REPO}`));
   }
   stopped(sandbox({ url: null }), /não tem um remoto origin/);
   const push = sandbox();
   push.git('remote', 'set-url', '--push', 'origin', 'git@github.com:exemplo/outro-app.git');
   stopped(push, /origin = git@github\.com:exemplo\/outro-app\.git/);
-  const secret = sandbox({ url: 'https://alguem:segredo@github.com/exemplo/outro-app.git' });
-  assert.doesNotMatch(run(secret, ['--mostrar', REPO, secret.sha]).stderr, /segredo/);
+  // Todos os endereços contam, e não só o primeiro de cada lista.
+  const urls = sandbox();
+  urls.git('remote', 'set-url', '--add', 'origin', 'git@github.com:exemplo/segundo-app.git');
+  urls.git('remote', 'set-url', '--push', 'origin', SSH);
+  stopped(urls, /segundo-app/);
+  const pushes = sandbox();
+  pushes.git('remote', 'set-url', '--push', 'origin', SSH);
+  pushes.git('remote', 'set-url', '--add', '--push', 'origin', 'git@github.com:exemplo/terceiro-app.git');
+  stopped(pushes, /terceiro-app/);
+  // Um @ no caminho não transforma outro host em github.com.
+  const disguised = sandbox({ url: `https://exemplo.invalid/x@github.com/${REPO}` });
+  assert.equal(run(disguised, ['--mostrar', REPO, disguised.sha]).status, 1);
+  for (const password of ['segredo', 'SE@GREDO', 'SE/GREDO', 'a@SE/GR@EDO']) {
+    const box = sandbox({ url: `https://alguem:${password}@github.com/exemplo/outro-app.git` });
+    const { stderr } = run(box, ['--mostrar', REPO, box.sha]);
+    assert.match(stderr, /origin = https:\/\/github\.com\/exemplo\/outro-app\.git,/);
+    assert.doesNotMatch(stderr, /segredo|alguem|GREDO|EDO/);
+  }
 });
+
+test('o argumento pode ter outra caixa que a do origin', () => {
+  const box = sandbox();
+  assert.equal(run(box, ['--mostrar', 'Exemplo/EXEMPLO-app', box.sha]).status, 0);
+});
+
+test('a branch padrão, um ref completo e um SHA curto são recusados sem nenhuma chamada', () => {
+  const box = sandbox();
+  const cases = [[box.sha, 'main', /não a padrão/], [box.sha, 'master', /não a padrão/], [box.sha, 'refs/heads/main', /sem refs\/heads/], [box.sha, 'refs/heads/libera', /sem refs/], [box.sha, 'heads/main', /sem refs/], [box.sha.slice(0, 12), 'libera', /40 caracteres/]];
+  for (const [sha, branch, pattern] of cases) {
+    const r = run(box, [REPO, sha, branch]);
+    assert.equal(r.status, 1, branch);
+    assert.match(r.stderr, pattern);
+    assert.deepEqual(r.calls, []);
+  }
+  assert.equal(run(box, [REPO, box.sha, 'main-libera']).status, 0, 'um nome que só começa com main vale');
+});
+
+const UNKNOWN = /ATENÇÃO: não consegui confirmar[\s\S]*PODE estar em evaluate[\s\S]*gh api repos\/exemplo\/exemplo-app\/rulesets\/7 --jq \.enforcement[\s\S]*gh api --method PUT repos\/exemplo\/exemplo-app\/rulesets\/7 -f enforcement=active[\s\S]*--conferir exemplo\/exemplo-app/g;
+const sleeps = (r) => r.calls.filter((c) => c.startsWith('sleep '));
+
+test('a rede cai no meio do push e volta: a regra volta para active e o PR é aberto', () => {
+  for (const outage of [1, 2, 4]) {
+    const box = sandbox({ state: { outage } });
+    const r = run(box, [REPO, box.sha, 'libera']);
+    assert.equal(r.status, 0, `${outage}: ${r.stderr}`);
+    assert.equal(r.state.enforcement, 'active');
+    assert.match(r.gh.at(-1), /"create"/);
+  }
+});
+
+test('a rede cai no meio do push e não volta: o aviso diz que a regra PODE estar em evaluate, uma vez', () => {
+  const box = sandbox({ state: { outage: 999 } });
+  const r = run(box, [REPO, box.sha, 'libera']);
+  assert.equal(r.status, 1);
+  assert.equal(r.stderr.match(UNKNOWN)?.length, 1, r.stderr);
+  assert.deepEqual(sleeps(r), ['sleep 1', 'sleep 2', 'sleep 4']);
+  assert.ok(!r.calls.some((c) => c.includes('"create"')), 'sem PR com a regra incerta');
+});
+
+test('a resposta de "pôr em evaluate" se perde: o trap devolve a regra para active', () => {
+  const box = sandbox({ state: { lost: true } });
+  const r = run(box, [REPO, box.sha, 'libera']);
+  assert.notEqual(r.status, 0);
+  assert.equal(r.state.enforcement, 'active');
+  assert.equal(branchAt(box, 'libera'), '', 'o push não aconteceu');
+});
+
+test('--conferir e --limpar: correção recusada, ou regra ilegível, vira o mesmo aviso', () => {
+  for (const mode of ['--conferir', '--limpar']) {
+    for (const call of ['PUT /rulesets/7', 'GET /rulesets/7']) {
+      const r = run(sandbox({ state: { variable: 'x', enforcement: 'evaluate', fail: { [call]: 'gh: Forbidden (HTTP 403)' } } }), [mode, REPO]);
+      assert.equal(r.status, 1, `${mode} ${call}`);
+      assert.equal(r.stderr.match(UNKNOWN)?.length, 1, r.stderr);
+      assert.match(r.stderr, /HTTP 403/, 'o erro da API também aparece');
+    }
+  }
+  for (const state of [{ stuck: true }, { deaf: true }]) {
+    const r = run(sandbox({ state: { enforcement: 'evaluate', ...state } }), ['--conferir', REPO]);
+    assert.equal(r.status, 1, JSON.stringify(state));
+    assert.equal(r.stderr.match(UNKNOWN)?.length, 1, 'uma correção sem confirmação também avisa');
+  }
+  const list = run(sandbox({ state: { fail: { 'GET /rulesets': 'error connecting' } } }), ['--conferir', REPO]);
+  assert.equal(list.status, 1);
+  assert.match(list.stderr, /não consegui ler os rulesets de exemplo\/exemplo-app: a regra portao-do-agente PODE estar em evaluate/);
+});
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  test(`${signal} no grupo, no meio do push: a regra volta para active, sem PR`, { timeout: 30000 }, async () => {
+    const box = sandbox();
+    const mark = join(box.dir, 'no-push');
+    writeFileSync(join(box.dir, 'origin.git/hooks/pre-receive'), `#!/bin/sh\n: > ${mark}\nexec ${which('sleep')} 20\n`, { mode: 0o755 });
+    const child = spawn(join(box.dir, 'bin/bash'), [SCRIPT, REPO, box.sha, 'libera'], { cwd: box.work, env: environment(box), detached: true, stdio: 'ignore' });
+    const closed = new Promise((done) => { child.on('close', (status) => done(status)); });
+    while (!existsSync(mark)) await new Promise((next) => { setTimeout(next, 20); });
+    process.kill(-child.pid, signal);
+    const r = result(box, { status: await closed });
+    assert.notEqual(r.status, 0);
+    assert.ok(r.gh.some((c) => c.endsWith('regra=evaluate')), 'a regra estava em evaluate');
+    assert.equal(r.state.enforcement, 'active');
+    assert.ok(!r.calls.some((c) => c.includes('"create"')));
+  });
+}
