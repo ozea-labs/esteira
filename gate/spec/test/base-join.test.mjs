@@ -1,14 +1,14 @@
 // The clean join of the base in a locked file of another change
 // (lib/base-join.mjs), seen through integrity and the acceptance scope.
 import assert from 'node:assert/strict';
-import { chmodSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { acceptanceScope } from '../acceptance-scope.mjs';
 import { integrity } from '../integrity.mjs';
 import { buildLock } from '../lock.mjs';
 import { fsTree, mergeBases } from '../lib/repo.mjs';
-import { ACCEPTANCE_TEST, commit, initRepo, rev, sh, validFiles, writeFiles } from './helpers.mjs';
+import { ACCEPTANCE_TEST, commit, initRepo, rev, sh, tempDir, validFiles, writeFiles } from './helpers.mjs';
 
 const C = 'openspec/changes/add-demo';
 const OWN = 'tests/Acceptance/AddDemo/DemoTest.php';
@@ -131,8 +131,9 @@ test('a merge that throws away what the base did to the file is refused, though 
     merge(r.root, 'main', files, args);
     assert.equal(at(r.root, OTHER), LOCKED);
     const v = verify(r, base);
-    assert.deepEqual(codes(v), ['LOCKED_PATH_CHANGED']);
-    assert.match(v[0].message, /came from the base, but .* is not the clean merge/);
+    assert.deepEqual(codes(v), BOTH);
+    assert.match(v.find((x) => x.code === 'LOCKED_PATH_CHANGED').message, /came from the base, but .* is not the clean merge/);
+    assert.match(v.find((x) => x.code === 'LOCKED_HASH_HEAD').message, /has the locked content at HEAD, but the base changed it/);
   }
 });
 
@@ -142,8 +143,7 @@ test('a conflict solved by hand is refused, whatever the solution', () => {
     const base = onMain(r.root, { [OTHER]: php({ 2: '// other' }) });
     merge(r.root, 'main', { [OTHER]: php({ 2: line }) });
     const v = verify(r, base);
-    assert.ok(codes(v).includes('LOCKED_PATH_CHANGED'), line);
-    assert.equal(codes(v).includes('LOCKED_HASH_HEAD'), line !== MINE[2], line);
+    assert.deepEqual(codes(v), BOTH, line);
     assert.match(v[0].message, /without conflict/);
   }
 });
@@ -235,7 +235,7 @@ test('two merges of the base in a row pass, and the last one counts', () => {
   merge(dropped.root, 'main', { [OTHER]: LOCKED });
   const later = onMain(dropped.root, { 'src/Main.php': '<?php\n' });
   merge(dropped.root);
-  assert.deepEqual(codes(verify(dropped, later)), ['LOCKED_PATH_CHANGED']);
+  assert.deepEqual(codes(verify(dropped, later)), BOTH);
 });
 
 test('a base merged before the lock is the ancestor of the next merge', () => {
@@ -287,6 +287,11 @@ test('what is not a test of another change stays locked, also with the clean mer
     [`${C}/design.md`, php(), LOCKED, php(THEIRS), JOINED],
     [LIVING, php(), LOCKED, php(THEIRS), JOINED],
     ['openspec/config.yaml', php(), LOCKED, php(THEIRS), JOINED],
+    ['tests/Acceptance/AcceptanceTestCase.php', php(), LOCKED, php(THEIRS), JOINED],
+    ['tests/Acceptance/Support/Client.php', php(), LOCKED, php(THEIRS), JOINED],
+    ['tests/Acceptance/.gitattributes', php(), LOCKED, php(THEIRS), JOINED],
+    ['src/Production.php', php(), LOCKED, php(THEIRS), JOINED],
+    ['docs/adr/0001-demo.md', php(), LOCKED, php(THEIRS), JOINED],
     [PROJECT, project('RCV', 'src'), project('AB', 'src'), project('RCV', 'lib'), project('AB', 'lib')],
   ]) {
     const r = repo({ baseFiles: { [path]: old }, beforeLock: { [path]: mine }, include: [OTHER, path] });
@@ -355,6 +360,14 @@ test('more than one common ancestor between the lock and the merged base is refu
   sh(root, 'git', ['checkout', '-q', 'main']);
   writeFiles(root, { 'src/B.php': '<?php\n' });
   mergeCommit(root, [a, b]);
+  // Two merge bases, and both from before the lock: no base was joined, and the message is the old one.
+  sh(root, 'git', ['checkout', '-q', 'pr']);
+  const touched = commit(root, 'touch', { [OTHER]: `${LOCKED}// touch\n` });
+  assert.equal(mergeBases(root, rev(root, 'main'), touched).length, 2);
+  const before = verify({ root }, rev(root, 'main'));
+  assert.deepEqual(codes(before), BOTH);
+  assert.ok(before.every((x) => !/clean merge/.test(x.message)));
+  sh(root, 'git', ['reset', '-q', '--hard', lockCommit]);
   const base = onMain(root, { [OTHER]: php(THEIRS) });
   merge(root);
   assert.equal(at(root, OTHER), JOINED);
@@ -446,4 +459,214 @@ test('refs/replace do not make a touched file look like the clean merge', () => 
   sh(r.root, 'git', ['replace', touched, joined]);
   assert.equal(at(r.root, OTHER), JOINED, 'plain git shows the replaced content');
   assert.deepEqual(codes(verify(r, base)), BOTH);
+});
+
+/** Runs `body` with these git settings, as a machine could have them. */
+function withGitConfig(settings, body) {
+  const env = { GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
+  Object.entries(settings).forEach(([key, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: key, [`GIT_CONFIG_VALUE_${i}`]: value }));
+  Object.assign(process.env, env);
+  try {
+    body();
+  } finally {
+    for (const key of Object.keys(env)) delete process.env[key];
+  }
+}
+const lines = (list) => list.map((l) => `${l}\n`).join('');
+
+test('a conflict of git solved by hand with what merge-file gives is refused', () => {
+  // merge-file (myers) joins these three; git merge (histogram) stops at a conflict.
+  const old = ['    $a = 1;', '}', '    */', '    $a = 1;', '}', '    $this->get();'];
+  const theirs = ['    $a = 1;', '    $a = 1;', '}', '    $this->get();', '    */', '    $a = 1;', '    new', '    $this->get();'];
+  const r = repo({ baseFiles: { [OTHER]: lines(old) }, beforeLock: { [OTHER]: lines([...old, '    mine']) } });
+  const base = onMain(r.root, { [OTHER]: lines(theirs) });
+  assert.throws(() => sh(r.root, 'git', ['merge', '-q', '--no-ff', '--no-commit', 'main']), 'git stops at the conflict');
+  commit(r.root, 'solved by hand', { [OTHER]: lines([...theirs, '    mine']) });
+  const refused = () => {
+    const v = verify(r, base);
+    assert.deepEqual(codes(v), BOTH);
+    assert.match(v[0].message, /the real merge has a conflict or another result/);
+    assert.deepEqual(codes(scope(r, base)), ['ACCEPTANCE_OUT_OF_SCOPE']);
+  };
+  refused();
+  withGitConfig({ 'diff.algorithm': 'myers' }, refused);
+});
+
+test('a file git does not merge by attribute, solved by hand, is refused', () => {
+  const r = repo({ baseFiles: { '.gitattributes': '*.php -merge\n' } });
+  const base = onMain(r.root, { [OTHER]: php(THEIRS) });
+  merge(r.root, 'main', { [OTHER]: JOINED });
+  const v = verify(r, base);
+  assert.deepEqual(codes(v), BOTH);
+  assert.match(v[0].message, /the real merge has a conflict/);
+});
+
+test('a conflict in another file of the merge does not count against the locked test', () => {
+  const r = repo({ baseFiles: { 'src/Early.php': '<?php // old\n' }, beforeLock: { 'src/Early.php': '<?php // mine\n' } });
+  const base = onMain(r.root, { [OTHER]: php(THEIRS), 'src/Early.php': '<?php // base\n' });
+  assert.throws(() => sh(r.root, 'git', ['merge', '-q', '--no-ff', '--no-commit', 'main']), 'the code has a conflict');
+  commit(r.root, 'solve the code', { 'src/Early.php': '<?php // both\n' });
+  assert.equal(at(r.root, OTHER), JOINED);
+  passes(r, base);
+});
+
+test('a git without merge-tree --merge-base refuses', () => {
+  const r = repo();
+  const base = onMain(r.root, { [OTHER]: php(THEIRS) });
+  merge(r.root);
+  const bin = tempDir('spec-git-');
+  const real = sh(r.root, 'sh', ['-c', 'command -v git']).trim();
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = merge-tree ] && exit 129; done\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const v = verify(r, base);
+    assert.deepEqual(codes(v), BOTH);
+    assert.match(v[0].message, /this git cannot repeat the merge/);
+  } finally {
+    process.env.PATH = path;
+  }
+});
+
+test('the conflict style of the machine does not change the answer', () => {
+  const [old, mine, theirs] = ['bbaab', 'bbab', 'abbbab'].map((s) => lines([...s]));
+  const r = repo({ baseFiles: { [OTHER]: old }, beforeLock: { [OTHER]: mine } });
+  const base = onMain(r.root, { [OTHER]: theirs });
+  merge(r.root);
+  // git merge-file only reads the setting inside a repository: the temporary folder may be in one.
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = join(r.root, 'tmp');
+  writeFiles(r.root, { 'tmp/.gitkeep': '' });
+  try {
+    for (const style of ['merge', 'diff3', 'zdiff3']) withGitConfig({ 'merge.conflictStyle': style }, () => passes(r, base));
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = before;
+  }
+});
+
+test('what the base changed only inside a merge commit of its own cannot be thrown away', () => {
+  const r = repo();
+  sh(r.root, 'git', ['checkout', '-q', '-b', 'feature', 'main']);
+  commit(r.root, 'feature', { 'src/Feature.php': '<?php\n' });
+  sh(r.root, 'git', ['checkout', '-q', 'main']);
+  commit(r.root, 'main', { 'src/Main.php': '<?php\n' });
+  const base = merge(r.root, 'feature', { [OTHER]: php(THEIRS) });
+  sh(r.root, 'git', ['checkout', '-q', 'pr']);
+  const before = rev(r.root);
+  merge(r.root);
+  assert.equal(at(r.root, OTHER), JOINED);
+  passes(r, base);
+  sh(r.root, 'git', ['reset', '-q', '--hard', before]);
+  merge(r.root, 'main', { [OTHER]: LOCKED });
+  const v = verify(r, base);
+  assert.deepEqual(codes(v), ['LOCKED_HASH_HEAD']);
+  assert.match(v[0].message, /has the locked content at HEAD, but the base changed it after that and this is not the clean merge/);
+  const s = scope(r, base);
+  assert.deepEqual(codes(s), ['ACCEPTANCE_OUT_OF_SCOPE']);
+  assert.match(s[0].message, /has the locked content, but the base changed it/);
+});
+
+test('a new mode of the base thrown away is refused too', () => {
+  const r = repo();
+  const base = onMain(r.root, {}, () => chmodSync(join(r.root, OTHER), 0o755));
+  merge(r.root, 'main', {}, ['-s', 'ours']);
+  assert.deepEqual(codes(verify(r, base)), BOTH);
+});
+
+test('the base removed the file and created it again, or moved it and left a stub: refused', () => {
+  const moved = 'tests/Acceptance/OldTicket/MovedTest.php';
+  const stub = php(THEIRS);
+  const ways = {
+    'removed and created': [{ [OTHER]: null }, { [OTHER]: stub }],
+    'moved, then a stub': [{ [OTHER]: null, [moved]: php() }, { [OTHER]: stub }],
+  };
+  for (const [name, steps] of Object.entries(ways)) {
+    const r = repo();
+    let base;
+    for (const files of steps) base = onMain(r.root, files);
+    merge(r.root, 'main', { [OTHER]: JOINED });
+    const v = verify(r, base);
+    assert.ok(codes(v).includes('LOCKED_HASH_HEAD'), name);
+    assert.match(v.find((x) => x.code === 'LOCKED_HASH_HEAD').message, /the base removed or moved it in [0-9a-f]{8} and created it again/, name);
+  }
+  // Moved and stubbed in one commit: for git an ordinary edit, and the part the lock adjusted is gone.
+  const r = repo();
+  const base = onMain(r.root, { [moved]: php(), [OTHER]: '// moved\n' });
+  merge(r.root, 'main', { [OTHER]: LOCKED });
+  assert.deepEqual(codes(verify(r, base)), BOTH);
+});
+
+test('the base removed the file inside a merge commit and created it again: refused', () => {
+  const r = repo();
+  sh(r.root, 'git', ['checkout', '-q', '-b', 'feature', 'main']);
+  commit(r.root, 'feature', { 'src/Feature.php': '<?php\n' });
+  sh(r.root, 'git', ['checkout', '-q', 'main']);
+  commit(r.root, 'main', { 'src/Main.php': '<?php\n' });
+  merge(r.root, 'feature', { [OTHER]: null });
+  const base = commit(r.root, 'again', { [OTHER]: php(THEIRS) });
+  sh(r.root, 'git', ['checkout', '-q', 'pr']);
+  merge(r.root, 'main', { [OTHER]: JOINED });
+  assert.match(verify(r, base).find((x) => x.code === 'LOCKED_HASH_HEAD').message, /removed or moved it/);
+});
+
+test('the acceptance folders are the ones of the lock commit, also when the base changes the settings', () => {
+  const PROJECT = 'openspec/ozea.json';
+  const project = (dir) => `${JSON.stringify({ acceptance: [{ name: 'api', dir, runner: 'phpunit' }] })}\n`;
+  // The base moves the folders: the locked test is still a test of another change.
+  const r = repo();
+  const base = onMain(r.root, { [PROJECT]: project('tests/New/{Change}'), [OTHER]: php(THEIRS) });
+  merge(r.root);
+  passes(r, base);
+  // By the new settings the own test would belong to a change called "acceptance".
+  const own = repo({ baseFiles: { [OWN]: php(), 'openspec/changes/archive/2026-11-02-acceptance/proposal.md': 'old\n' }, beforeLock: { [OTHER]: LOCKED, [OWN]: LOCKED } });
+  const moved = onMain(own.root, { [PROJECT]: project('tests/{Change}/AddDemo'), [OWN]: php(THEIRS) });
+  merge(own.root);
+  assert.equal(at(own.root, OWN), JOINED);
+  const v = verify(own, moved);
+  assert.deepEqual(codes(v), BOTH);
+  assert.ok(v.every((x) => x.file === OWN));
+});
+
+test('local grafts do not turn a commit of the PR into one of the base', () => {
+  const r = repo();
+  sh(r.root, 'git', ['checkout', '-q', '-b', 'side', r.base]);
+  const weaken = commit(r.root, 'weaken', { [OTHER]: php({ 6: null }) });
+  const restore = commit(r.root, 'restore', { [OTHER]: php() });
+  const base = onMain(r.root, { [OTHER]: php(THEIRS) });
+  merge(r.root, 'side');
+  merge(r.root);
+  assert.equal(at(r.root, OTHER), JOINED);
+  writeFiles(r.root, { '.git/info/grafts': `${base} ${r.base} ${restore}\n` });
+  const changed = verify(r, base).map((v) => v.message.slice('commit '.length, 'commit '.length + 8));
+  assert.deepEqual(changed.sort(), [weaken, restore].map((sha) => sha.slice(0, 8)).sort());
+});
+
+test('the lock that writes the path as ./x is told so', () => {
+  const r = repo({ include: [OTHER, `./${OTHER}`] });
+  const base = onMain(r.root, { [OTHER]: php(THEIRS) });
+  merge(r.root);
+  const v = verify(r, base);
+  assert.deepEqual(v.map((x) => [x.code, x.file]), [['LOCKED_HASH_HEAD', `./${OTHER}`]]);
+  assert.match(v[0].message, /the lock writes the path in another form than git, which has tests\/Acceptance\/OldTicket\/OldTest\.php/);
+  // Alone in the lock, it does not let the change of the base be thrown away either.
+  const alone = repo({ include: [`./${OTHER}`] });
+  const later = onMain(alone.root, { [OTHER]: php(THEIRS) });
+  merge(alone.root, 'main', { [OTHER]: LOCKED });
+  assert.deepEqual(codes(verify(alone, later)), ['LOCKED_HASH_HEAD']);
+});
+
+test('a folder that is of two changes, or inside openspec/, is not free', () => {
+  // add--demo and add-demo are both AddDemo in PascalCase: the folder is the own one.
+  const project = `${JSON.stringify({ acceptance: [{ name: 'api', dir: 'tests/Acceptance/{Change}', runner: 'phpunit' }, { name: 'web', dir: 'openspec/web/{change}', runner: 'playwright' }] })}\n`;
+  for (const [path, files] of [
+    [OWN, { 'openspec/changes/archive/2026-11-02-add--demo/proposal.md': 'old\n' }],
+    ['openspec/web/old-ticket/old.spec.ts', { 'openspec/ozea.json': project }],
+  ]) {
+    const r = repo({ baseFiles: { ...files, [path]: php() }, beforeLock: { [path]: LOCKED }, include: [OTHER, path] });
+    const base = onMain(r.root, { [path]: php(THEIRS) });
+    merge(r.root);
+    assert.equal(at(r.root, path), JOINED);
+    assert.deepEqual(codes(verify(r, base)), BOTH, path);
+  }
 });

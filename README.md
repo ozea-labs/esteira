@@ -236,39 +236,52 @@ mesma integridade e o mesmo lint):
   (`CHANGE_FOLDER_INVALID`);
 - a trava no head tem de ser idêntica à do commit que a criou, mesmo quando muda dentro de um commit de merge
   (`LOCKED_HASH_HEAD`; apagada, `LOCKED_FILE_MISSING`). Idêntica inclui o fim de linha: a mesma trava em CRLF reprova. Reabrir os testes reescrevendo a branch continua valendo;
-- arquivo de outra change que está na trava pode mudar num caso só, a junção limpa com a base (abaixo);
+- teste de aceite de outra change que está na trava pode mudar num caso só, a junção limpa com a base (abaixo). E, se a
+  base mudou esse teste, o head tem de ser a junção: ficar com o conteúdo da trava reprova (`LOCKED_HASH_HEAD`);
 - nome com quebra de linha sai numa linha só;
 - com várias bases de merge, some da saída de erro o aviso `multiple merge bases` do git.
 
 A integridade olha commit por commit depois da trava, e só os caminhos travados: os da própria change e os que entraram
 por `lock.mjs --include`. O que muda dentro de um commit de merge ela não vê nessa leitura; nos arquivos travados, pega
-pelo conteúdo no head, que tem de ser o da trava ou, só em arquivo de outra change, a junção limpa com a base.
+pelo conteúdo no head, que tem de ser o da trava ou, só em teste de aceite de outra change, a junção limpa com a base.
 
 **Junção limpa com a base** (`gate/spec/lib/base-join.mjs`, a mesma função na integridade e nesta conferência). Se
 depois da trava a base muda outro trecho de um teste antigo que a trava cobre, e a branch recebe a base por merge, o
 arquivo no head deixa de ter o hash da trava sem ninguém ter mexido nele. Ele passa quando tudo isto vale:
 
-- está na trava e é de outra change: nada dentro de `openspec/`, nem das pastas de aceite da própria change;
+- está na trava e dentro da pasta de aceite de outra change que existe em `openspec/changes` (ativa ou arquivada). As
+  pastas valem pelo `ozea.json` do commit da trava. Nada em `openspec/`, nas pastas da própria change, na pasta-mãe, nem
+  código, documento ou `.gitattributes` incluído na trava: esses só passam com o conteúdo travado, como antes;
 - a branch recebeu base nova depois da trava. A base juntada é o ancestral comum entre o head e a base do PR;
-- o conteúdo no head é, byte a byte, o que `git merge-file` dá **sem conflito** entre o arquivo no commit da trava, no
-  ancestral comum entre a trava e a base juntada, e na base juntada;
-- nos quatro pontos (trava, ancestral, base juntada e head) ele é arquivo comum, no mesmo caminho e com o mesmo modo;
-- há um só ancestral comum em cada um dos dois cálculos.
+- há um só ancestral comum entre o head e a base, e um só entre a trava e a base juntada;
+- na trava, nesse segundo ancestral, na base juntada e no head ele é arquivo comum, no mesmo caminho e com o mesmo modo,
+  e a base não o apagou nem moveu no meio do caminho, mesmo que o tenha criado de novo;
+- o conteúdo no head é, byte a byte, o que `git merge-file` dá **sem conflito** entre a trava, o ancestral e a base
+  juntada;
+- o merge de verdade dos dois commits (`git merge-tree --write-tree`) também não tem conflito nesse arquivo e dá o mesmo
+  conteúdo. Conflito em outro arquivo não conta.
 
 Aí os commits que vieram da base podem mexer no arquivo. Os do PR continuam proibidos, inclusive o par que muda e desfaz.
-Conflito resolvido à mão, retoque dentro do commit de merge e merge que joga fora o que a base fez no arquivo reprovam.
-Nesses casos, refaça a trava (a branch reescrita sobre a base nova).
+Se a base mudou o arquivo, a junção é obrigatória: o conteúdo da trava sozinho jogaria fora o que a base fez, e reprova.
+Reprovam também conflito resolvido à mão e retoque dentro do commit de merge. Nesses casos, refaça a trava (a branch
+reescrita sobre a base nova).
 
-O limite: a junção é de texto. Duas mudanças em trechos diferentes podem juntar sem conflito e, juntas, não fazer
-sentido; quem acusa isso são os testes, não esta conferência. O `git merge` e o `git merge-file` também podem alinhar as
-linhas de jeitos diferentes: quando o resultado não é o mesmo, reprova.
+Os limites:
+
+- A junção é de texto. Duas mudanças em trechos diferentes podem juntar sem conflito e, juntas, não fazer sentido; quem
+  acusa isso são os testes, não esta conferência.
+- O `git merge-file` e o merge de verdade podem alinhar as linhas de jeitos diferentes. Quando não concordam, reprova,
+  mesmo que o merge tenha saído sem conflito. Git sem `merge-tree --merge-base` (antes do 2.40) reprova sempre.
+- A base é a que o PR aponta naquele momento, e quem abre o PR a escolhe. O fluxo tem de escutar `edited`, com ou sem o
+  `acceptance-scope` ligado (veja "Antes de ligar o `enforce`").
 
 Esta conferência olha a **diferença líquida** entre o ancestral comum (`git merge-base` do
 SHA base do PR com o head) e o head, nas pastas de aceite de todas as changes e no que é comum a elas (a pasta-mãe).
 As pastas valem pelo `ozea.json` da base, da trava e do head juntos. Só pode mudar:
 
 1. a pasta da própria change, idêntica no head ao commit da trava (nenhum arquivo a mais, a menos ou diferente);
-2. arquivo de outra change que está na trava (`lock.mjs --include`), com o hash da trava ou a junção limpa com a base;
+2. arquivo de outra change que está na trava (`lock.mjs --include`), com o hash da trava ou, se a base mudou o teste
+   depois dela, com a junção limpa;
 3. arquivo de outra change que está no registro de conciliação, com o hash do conteúdo no head.
 
 Arquivo que no head é idêntico (conteúdo e modo) ao da ponta da base não é mudança do PR e passa. É o caso do PR
@@ -340,7 +353,9 @@ O `enforce` só vale o que o repositório do consumidor garante em volta dele. A
   revert, leva essa versão de volta.
 - **O PR sem pasta de change não é conferido.** Fica para o próximo PR da esteira.
 - **O fluxo do consumidor escuta a troca da base do PR** (`edited` em `pull_request.types`). Sem isso, um PR aberto contra
-  outra branch e depois apontado para a base mantém o check verde, medido contra a base antiga. Se depender da etiqueta
+  outra branch e depois apontado para a base mantém o check verde, medido contra a base antiga. **Vale também para a
+  integridade, em qualquer modo, inclusive `off`**: a junção limpa aceita o que veio da base do PR, e quem abre o PR
+  poderia apontar primeiro para uma branch sua. Se depender da etiqueta
   `fabrica`, ele escuta também `labeled`: a etiqueta entra 1 a 2 segundos depois da criação do PR.
 
 ## Atualizar a esteira

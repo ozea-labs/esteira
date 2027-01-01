@@ -6,9 +6,9 @@
 //
 // In that difference a PR may change only:
 //   (a) the folders of its own change, identical at HEAD to the lock commit;
-//   (b) a file of another change listed in the lock, with the locked hash, or with
-//       the clean join of the locked content and the base merged after the
-//       lock (lib/base-join.mjs, the same answer integrity.mjs uses);
+//   (b) a file of another change listed in the lock, with the locked hash; an
+//       acceptance test that the base changed after the lock must instead be
+//       the clean join of both (lib/base-join.mjs, the answer integrity.mjs uses);
 //   (c) a file of another change, already in the base, listed in the
 //       reconciliation record of the change (acceptance-reconciliation.json),
 //       with the hash at HEAD:
@@ -237,9 +237,10 @@ export function acceptanceScope({ root = '.', base, mergeBase, head, change, loc
     if (!REGULAR.test(entry.mode)) return `not a regular file (mode ${entry.mode})`;
     const hash = sha256(atHead.read(path));
     if (Object.hasOwn(locked, path)) {
-      if (hash === locked[path] && sameEntry(entry, atLock.entries.get(path))) return null;
+      const sameAsLock = hash === locked[path] && sameEntry(entry, atLock.entries.get(path));
+      if (sameAsLock && !join.baseTouched(path)) return null;
       const verdict = join.verdict(path);
-      return verdict.clean ? null : `differs from the lock${notCleanJoin(verdict)}`;
+      return verdict.clean ? null : notCleanJoin(verdict, sameAsLock);
     }
     if (!record.files.has(path)) return `neither in the lock nor in ${record.path}`;
     if (hash !== record.files.get(path)) return `differs from its hash in ${record.path}`;
