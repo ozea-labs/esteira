@@ -256,8 +256,9 @@ arquivo no head deixa de ter o hash da trava sem ninguém ter mexido nele. Ele p
   documento ou `.gitattributes` incluído na trava: esses só passam com o conteúdo travado;
 - a branch recebeu base nova depois da trava. A base juntada é o ancestral comum entre o head e a base do PR;
 - há um só ancestral comum entre o head e a base, e um só entre a trava e a base juntada;
-- na trava, nesse segundo ancestral, na base juntada e no head ele é arquivo comum, no mesmo caminho e com o mesmo modo,
-  e nenhum commit da base entre o ancestral e a base juntada o apagou ou moveu, mesmo que outro o tenha criado de novo;
+- na trava, nesse segundo ancestral, na base juntada e no head ele é arquivo comum, no mesmo caminho e com o mesmo modo;
+- nenhum commit da base entre o ancestral e a base juntada **removeu o caminho**, mesmo que outro o tenha criado de novo.
+  Mover o conteúdo e deixar um arquivo no mesmo caminho, no mesmo commit, não é remoção para o git: é o limite abaixo;
 - o conteúdo no head é, byte a byte, o que `git merge-file` dá **sem conflito** entre a trava, o ancestral e a base
   juntada;
 - o merge de verdade dos dois commits (`git merge-tree --write-tree`) também não tem conflito nesse arquivo e dá o mesmo
@@ -276,10 +277,17 @@ Os limites:
   acusa isso são os testes, não esta conferência.
 - O `git merge-file` e o merge de verdade podem alinhar as linhas de jeitos diferentes. Quando não concordam, reprova,
   mesmo que o merge tenha saído sem conflito. Git sem `merge-tree --merge-base` (antes do 2.40) reprova sempre.
-- Se a base move o teste e deixa um esboço no lugar **no mesmo commit**, para o git é uma edição comum, e a junção pode
-  passar: o ajuste da change fica no esboço, e não no teste movido.
+- Se a base move o teste e deixa um esboço no mesmo caminho, **no mesmo commit**, para o git é uma edição comum, e a
+  junção pode passar: o ajuste da change fica no esboço, e não no teste movido.
 - Algumas junções boas reprovam: quando um ramo da base apagou o arquivo e o merge da base o manteve, e quando o
   `.gitattributes` tem `-merge` ou `merge=binary` para ele. A saída é refazer a trava.
+- Com mais de um ancestral comum, a conferência pode acusar uma mudança que já estava na trava. Acontece quando a branch
+  juntou, **antes** da trava, dois commits da base em merges separados, e um deles mudava o teste. Ao juntar a base de
+  novo, mesmo que ela não tenha mudado mais nada no teste, basta ele diferir de um dos ancestrais, e sai
+  "the base changed it after that". É raro, e a saída é refazer a trava.
+- O `--base` tem de ser a ponta da branch base do PR; na CI é o `pull_request.base.sha`. A rodada **local**
+  (`gate/run.sh`) passa no lugar dela um único ancestral comum com a `origin/main`: num histórico com mais de um, pode
+  enxergar menos do que a CI. Vale o resultado da CI.
 - A base é a que o PR aponta naquele momento, e quem abre o PR a escolhe. O fluxo tem de escutar `edited`, com ou sem o
   `acceptance-scope` ligado (veja "Antes de ligar o `enforce`").
 
