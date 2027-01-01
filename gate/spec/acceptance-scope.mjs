@@ -6,9 +6,10 @@
 //
 // In that difference a PR may change only:
 //   (a) the folders of its own change, identical at HEAD to the lock commit;
-//   (b) a file of another change listed in the lock, with the locked hash; an
-//       acceptance test that the base changed after the lock must instead be
-//       the clean join of both (lib/base-join.mjs, the answer integrity.mjs uses);
+//   (b) a file of another change listed in the lock, with the locked hash. If the
+//       base changed it after the lock, that is not enough: an acceptance test of
+//       another change must be the clean join of both, and any other file is
+//       refused (lib/base-join.mjs, the answer integrity.mjs uses);
 //   (c) a file of another change, already in the base, listed in the
 //       reconciliation record of the change (acceptance-reconciliation.json),
 //       with the hash at HEAD:

@@ -236,8 +236,9 @@ mesma integridade e o mesmo lint):
   (`CHANGE_FOLDER_INVALID`);
 - a trava no head tem de ser idêntica à do commit que a criou, mesmo quando muda dentro de um commit de merge
   (`LOCKED_HASH_HEAD`; apagada, `LOCKED_FILE_MISSING`). Idêntica inclui o fim de linha: a mesma trava em CRLF reprova. Reabrir os testes reescrevendo a branch continua valendo;
-- teste de aceite de outra change que está na trava pode mudar num caso só, a junção limpa com a base (abaixo). E, se a
-  base mudou esse teste, o head tem de ser a junção: ficar com o conteúdo da trava reprova (`LOCKED_HASH_HEAD`);
+- teste de aceite de outra change que está na trava pode mudar num caso só, a junção limpa com a base (abaixo);
+- arquivo travado, de qualquer tipo, que a base mudou depois da trava e a branch recebeu por merge: ficar com o conteúdo
+  da trava reprova (`LOCKED_HASH_HEAD`), também quando a base o mudou só dentro de um commit de merge;
 - nome com quebra de linha sai numa linha só;
 - com várias bases de merge, some da saída de erro o aviso `multiple merge bases` do git.
 
@@ -249,20 +250,23 @@ pelo conteúdo no head, que tem de ser o da trava ou, só em teste de aceite de 
 depois da trava a base muda outro trecho de um teste antigo que a trava cobre, e a branch recebe a base por merge, o
 arquivo no head deixa de ter o hash da trava sem ninguém ter mexido nele. Ele passa quando tudo isto vale:
 
-- está na trava e dentro da pasta de aceite de outra change que existe em `openspec/changes` (ativa ou arquivada). As
-  pastas valem pelo `ozea.json` do commit da trava. Nada em `openspec/`, nas pastas da própria change, na pasta-mãe, nem
-  código, documento ou `.gitattributes` incluído na trava: esses só passam com o conteúdo travado, como antes;
+- está na trava e dentro da pasta de aceite de outra change **que a base já conhecia**: a lista de `openspec/changes`
+  (ativas e arquivadas) e o `ozea.json` são lidos no ancestral comum entre a trava e a base juntada, e não no que o PR
+  escreveu. Nada em `openspec/`, nas pastas da própria change (pelo `ozea.json` da trava), na pasta-mãe, nem código,
+  documento ou `.gitattributes` incluído na trava: esses só passam com o conteúdo travado;
 - a branch recebeu base nova depois da trava. A base juntada é o ancestral comum entre o head e a base do PR;
 - há um só ancestral comum entre o head e a base, e um só entre a trava e a base juntada;
 - na trava, nesse segundo ancestral, na base juntada e no head ele é arquivo comum, no mesmo caminho e com o mesmo modo,
-  e a base não o apagou nem moveu no meio do caminho, mesmo que o tenha criado de novo;
+  e nenhum commit da base entre o ancestral e a base juntada o apagou ou moveu, mesmo que outro o tenha criado de novo;
 - o conteúdo no head é, byte a byte, o que `git merge-file` dá **sem conflito** entre a trava, o ancestral e a base
   juntada;
 - o merge de verdade dos dois commits (`git merge-tree --write-tree`) também não tem conflito nesse arquivo e dá o mesmo
   conteúdo. Conflito em outro arquivo não conta.
 
 Aí os commits que vieram da base podem mexer no arquivo. Os do PR continuam proibidos, inclusive o par que muda e desfaz.
-Se a base mudou o arquivo, a junção é obrigatória: o conteúdo da trava sozinho jogaria fora o que a base fez, e reprova.
+**Se a base mudou um arquivo travado, o conteúdo da trava não serve mais**: jogaria fora o que a base fez, e reprova. No
+teste de aceite de outra change, o head tem de ser a junção. Em qualquer outro arquivo travado não há junção que valha.
+Com mais de um ancestral comum, basta uma diferença entre qualquer ancestral e qualquer ponta para contar como mudança.
 Reprovam também conflito resolvido à mão e retoque dentro do commit de merge. Nesses casos, refaça a trava (a branch
 reescrita sobre a base nova).
 
@@ -272,6 +276,10 @@ Os limites:
   acusa isso são os testes, não esta conferência.
 - O `git merge-file` e o merge de verdade podem alinhar as linhas de jeitos diferentes. Quando não concordam, reprova,
   mesmo que o merge tenha saído sem conflito. Git sem `merge-tree --merge-base` (antes do 2.40) reprova sempre.
+- Se a base move o teste e deixa um esboço no lugar **no mesmo commit**, para o git é uma edição comum, e a junção pode
+  passar: o ajuste da change fica no esboço, e não no teste movido.
+- Algumas junções boas reprovam: quando um ramo da base apagou o arquivo e o merge da base o manteve, e quando o
+  `.gitattributes` tem `-merge` ou `merge=binary` para ele. A saída é refazer a trava.
 - A base é a que o PR aponta naquele momento, e quem abre o PR a escolhe. O fluxo tem de escutar `edited`, com ou sem o
   `acceptance-scope` ligado (veja "Antes de ligar o `enforce`").
 

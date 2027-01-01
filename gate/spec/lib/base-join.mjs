@@ -14,13 +14,18 @@
 // ancestor, a file that is missing, is not a regular file or has another mode
 // in one of the four places, a file the base removed on the way (also when it
 // came back), a conflict, a binary file, a git without `merge-tree --merge-base`.
-// And the other way round: when the base changed the file, HEAD must be the
-// join. The locked content alone would throw away what the base did.
+// And the other way round, for ANY locked file: when the base changed it after
+// the lock, the locked content at HEAD would throw away what the base did. A test
+// of another change must then be the join; every other file is refused, and the
+// way out is a new lock.
 //
 // Limits: the result is text, not meaning. Two edits in different places join
 // cleanly even when together they make no sense; running the tests is what
 // tells. And the base is whatever --base says: the workflow of the consumer must
-// run again when the base branch of the PR changes (`edited`, see the README).
+// run again when the base branch of the PR changes (`edited`, see the README). A
+// move that leaves a stub in the same commit is, for git, an ordinary edit. Some
+// good joins are refused: one side branch of the base removed the file and the
+// merge kept it, or .gitattributes has `-merge` or `merge=binary` for it.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,15 +43,21 @@ function commonAncestors(root, a, b) {
   return stdout.split('\n').filter(Boolean);
 }
 
-/** Regular file of a revision, { mode, content }, or null. */
-function fileAt(root, rev, path) {
+/** What a revision has at a path, { mode, oid }, or null. */
+function entryAt(root, rev, path) {
   const lines = realGit(root, ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', rev, '--', path]).split('\0').filter(Boolean);
   if (lines.length !== 1) return null;
   const tab = lines[0].indexOf('\t');
   const [mode, , oid] = lines[0].slice(0, tab).split(' ');
   // A path the lock writes in another form ("./x") is not the file git tracks.
-  if (lines[0].slice(tab + 1) !== path || !REGULAR.test(mode)) return null;
-  return { mode, content: realGit(root, ['cat-file', 'blob', oid], { encoding: 'buffer' }) };
+  return lines[0].slice(tab + 1) === path ? { mode, oid } : null;
+}
+
+/** Regular file of a revision, { mode, content }, or null. */
+function fileAt(root, rev, path) {
+  const entry = entryAt(root, rev, path);
+  if (!entry || !REGULAR.test(entry.mode)) return null;
+  return { mode: entry.mode, content: realGit(root, ['cat-file', 'blob', entry.oid], { encoding: 'buffer' }) };
 }
 
 /** What `git merge-file` gives for three contents, or null on a conflict or a binary file. */
@@ -89,26 +100,22 @@ function mergeTree(root, ancestor, ours, theirs) {
  *                          with the clean join at HEAD. Coming from the base is
  *                          not enough: a merge that throws away what the base did
  *                          to the file leaves HEAD equal to the lock.
- *   baseTouched(path)      the joined base has another version of this locked test
- *                          of another change: HEAD must be the join. Step 2 alone
- *                          misses a change the base made inside a merge commit.
+ *   baseTouched(path)      the base changed this locked file, of any kind, after
+ *                          the lock: its locked content is not enough at HEAD.
+ *                          Step 2 alone misses a change the base made inside a
+ *                          merge commit. With more than one common ancestor, any
+ *                          difference between any of them counts.
  * Nothing runs until the first question.
  */
 export function baseJoin({ root = '.', base, head, change, lockCommit }) {
   let lockedCache;
+  let othersCache;
   let joinedCache;
   let mergeCache;
   const verdicts = new Map();
 
-  /**
-   * Hash of a locked acceptance test of another change, or null. It must be in
-   * the acceptance folder of a change that exists in openspec/changes, by the
-   * settings of the lock commit. So these never count: anything in openspec/
-   * (proposal, specs, lock, ozea.json, config.yaml), the folders of the change
-   * itself, helpers shared by every change, and product code, documents or
-   * .gitattributes that were locked with --include.
-   */
-  function lockedHash(path) {
+  /** The `files` of the lock, and the acceptance folders of the change itself by the settings locked with it. */
+  function locked() {
     if (!lockedCache) {
       const text = fileAt(root, lockCommit, `${CHANGES_DIR}/${change}/${LOCK_FILE}`)?.content.toString('utf8');
       let files = {};
@@ -118,14 +125,31 @@ export function baseJoin({ root = '.', base, head, change, lockCommit }) {
         // integrity() reports LOCK_INVALID; no file is free by this lock.
       }
       const project = loadProject({ read: (p) => fileAt(root, lockCommit, p)?.content ?? null });
-      const inChanges = realGit(root, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', lockCommit, '--', `${CHANGES_DIR}/`]).split('\0');
-      const others = new Set(inChanges.map(changeOfPath).filter((name) => name && name !== change));
-      lockedCache = { files, own: acceptanceSuites(project, change), others: [...others].flatMap((name) => acceptanceSuites(project, name)) };
+      lockedCache = { files, own: acceptanceSuites(project, change) };
     }
-    const { files, own, others } = lockedCache;
+    return lockedCache;
+  }
+
+  /** Locked, and neither in openspec/ (proposal, specs, settings) nor in a folder of the change itself. */
+  function foreign(path) {
+    const { files, own } = locked();
     const file = posix.normalize(path);
-    if (!Object.hasOwn(files, path) || file.startsWith(`${OPENSPEC_DIR}/`) || inAcceptanceDir(file, own) || !inAcceptanceDir(file, others)) return null;
-    return files[path];
+    return Object.hasOwn(files, path) && !file.startsWith(`${OPENSPEC_DIR}/`) && !inAcceptanceDir(file, own);
+  }
+
+  /**
+   * In the acceptance folder of another change. Which changes exist, and where
+   * their folders are, comes from the common ancestor: that is the base, and the
+   * PR cannot make up a change there. Helpers shared by every change, product
+   * code, documents and .gitattributes are in no such folder.
+   */
+  function testOfOther(path, ancestor) {
+    if (!othersCache) {
+      const names = realGit(root, ['ls-tree', '-r', '-z', '--name-only', '--full-tree', ancestor, '--', `${CHANGES_DIR}/`]).split('\0').map(changeOfPath);
+      const project = loadProject({ read: (p) => fileAt(root, ancestor, p)?.content ?? null });
+      othersCache = [...new Set(names)].filter((name) => name && name !== change).flatMap((name) => acceptanceSuites(project, name));
+    }
+    return inAcceptanceDir(posix.normalize(path), othersCache);
   }
 
   /** The base HEAD received after the lock: { tip, ancestor, commits } or { why }. */
@@ -145,10 +169,10 @@ export function baseJoin({ root = '.', base, head, change, lockCommit }) {
   }
 
   function judge(path) {
-    const hash = lockedHash(path);
-    if (hash === null) return { clean: false, why: null };
+    if (!foreign(path)) return { clean: false, why: null };
     const { tip, ancestor, why } = joined();
     if (!tip) return { clean: false, why };
+    if (!testOfOther(path, ancestor)) return { clean: false, why: null };
     if (posix.normalize(path) !== path) return { clean: false, why: `the lock writes the path in another form than git, which has ${posix.normalize(path)}` };
     const places = { 'the lock commit': lockCommit, 'the common ancestor': ancestor, 'the joined base': tip, HEAD: head };
     const files = [];
@@ -158,11 +182,11 @@ export function baseJoin({ root = '.', base, head, change, lockCommit }) {
       if (files.length > 0 && file.mode !== files[0].mode) return { clean: false, why: `its mode is ${files[0].mode} at the lock commit and ${file.mode} at ${name}` };
       files.push(file);
     }
-    // --no-renames and -m: a move, or a removal inside a merge commit, is a removal too.
-    const removals = realGit(root, ['--literal-pathspecs', 'log', '--full-history', '-m', '--no-renames', '--diff-filter=D', '--format=%H', `${ancestor}..${tip}`, '--', path]).split('\n');
+    // --no-renames and separate merges: a move, or a removal inside a merge commit, is a removal too.
+    const removals = realGit(root, ['--literal-pathspecs', 'log', '--full-history', '--diff-merges=separate', '--no-renames', '--diff-filter=D', '--format=%H', `${ancestor}..${tip}`, '--', path]).split('\n');
     if (removals[0]) return { clean: false, why: `the base removed or moved it in ${removals[0].slice(0, 8)} and created it again` };
     const [ours, old, theirs, now] = files.map((f) => f.content);
-    if (sha256(ours) !== hash) return { clean: false, why: 'the lock commit does not have the locked content' };
+    if (sha256(ours) !== locked().files[path]) return { clean: false, why: 'the lock commit does not have the locked content' };
     const merged = mergeFile(ours, old, theirs);
     if (merged === null) return { clean: false, why: `git merge-file does not join it with ${tip.slice(0, 8)} without conflict` };
     if (!merged.equals(now)) return { clean: false, why: `the content is not what git merge-file gives with ${tip.slice(0, 8)}` };
@@ -188,17 +212,25 @@ export function baseJoin({ root = '.', base, head, change, lockCommit }) {
   }
 
   function baseTouched(path) {
-    if (lockedHash(path) === null) return false;
-    const { tip, ancestor } = joined();
-    if (!tip) return false;
-    const [before, after] = [ancestor, tip].map((rev) => fileAt(root, rev, posix.normalize(path)));
-    return before?.mode !== after?.mode || (before !== null && !before.content.equals(after.content));
+    if (!Object.hasOwn(locked().files, path)) return false;
+    const entry = (rev) => entryAt(root, rev, posix.normalize(path));
+    return commonAncestors(root, head, base).some((tip) => {
+      const ancestors = commonAncestors(root, lockCommit, tip);
+      if (ancestors.includes(tip)) return false;
+      const after = entry(tip);
+      // Without a common history, all the base has is a change of the base.
+      if (ancestors.length === 0) return after !== null;
+      return ancestors.map(entry).some((before) => before?.mode !== after?.mode || before?.oid !== after?.oid);
+    });
   }
   return { verdict, commitVerdict, baseTouched };
 }
 
 /** Refusal of a file that is not the clean join; `sameAsLock`: HEAD has the locked content. */
 export function notCleanJoin({ why }, sameAsLock, where = '') {
-  if (sameAsLock) return `has the locked content${where}, but the base changed it after that and this is not the clean merge with the base (${why})`;
+  if (sameAsLock) {
+    const rest = why ? ` and this is not the clean merge with the base (${why})` : '; only an acceptance test of another change may take the clean merge with the base, so this one needs a new lock';
+    return `has the locked content${where}, but the base changed it after that${rest}`;
+  }
   return `differs from the lock${where}${why ? ` and is not the clean merge with the base (${why})` : ''}`;
 }

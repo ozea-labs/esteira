@@ -10,8 +10,9 @@
 // must then be exactly the conflict-free join of the locked content and the
 // base, for `git merge-file` and for the real merge alike (lib/base-join.mjs has
 // the whole rule); with that, the commits of the base may touch it, the ones of
-// the PR may not. And when the base changed it, the locked content is not
-// enough: HEAD must be the join. Any other included file stays as locked.
+// the PR may not. And no locked file, of any kind, may keep the locked content
+// when the base changed it after the lock: that would throw away what the base
+// did. The test of another change must be the join; any other file is refused.
 //
 // Limits: step 2 does not see what changes inside a merge commit; steps 3 and 4
 // see it only by the content at HEAD. The join is of text, not of meaning. The
@@ -160,7 +161,8 @@ function lockedState({ root = '.', base, head, change }) {
   }
 
   // 3. HEAD still has exactly the locked content (at its active or archived path),
-  // or, in a test of another change that the base changed, the clean join of both.
+  // and the base did not change it; a test of another change that the base changed
+  // must be the clean join of both.
   const atHead = gitTree(root, head);
   const folders = changeFolders(atHead, change);
   if (folders.length > 1) {
@@ -172,7 +174,7 @@ function lockedState({ root = '.', base, head, change }) {
     const path = rel !== null && located?.archived ? `${located.dir}/${rel}` : f;
     const content = atHead.read(path);
     if (content === null) out.push(violation('LOCKED_FILE_MISSING', `${path} is locked but missing at HEAD`, path));
-    else if (sha256(content) !== hash || join.baseTouched(path)) {
+    else if (sha256(content) !== hash || join.baseTouched(f)) {
       const verdict = join.verdict(path);
       if (!verdict.clean) out.push(violation('LOCKED_HASH_HEAD', `${path} ${notCleanJoin(verdict, sha256(content) === hash, ' at HEAD')}`, path));
     }

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { acceptanceScope } from '../acceptance-scope.mjs';
 import { integrity } from '../integrity.mjs';
 import { buildLock } from '../lock.mjs';
-import { fsTree, mergeBases } from '../lib/repo.mjs';
+import { fsTree, mergeBases, sha256 } from '../lib/repo.mjs';
 import { ACCEPTANCE_TEST, commit, initRepo, rev, sh, tempDir, validFiles, writeFiles } from './helpers.mjs';
 
 const C = 'openspec/changes/add-demo';
@@ -659,14 +659,189 @@ test('the lock that writes the path as ./x is told so', () => {
 test('a folder that is of two changes, or inside openspec/, is not free', () => {
   // add--demo and add-demo are both AddDemo in PascalCase: the folder is the own one.
   const project = `${JSON.stringify({ acceptance: [{ name: 'api', dir: 'tests/Acceptance/{Change}', runner: 'phpunit' }, { name: 'web', dir: 'openspec/web/{change}', runner: 'playwright' }] })}\n`;
-  for (const [path, files] of [
+  // The base moving the folders afterwards does not change whose it was at the lock.
+  const moved = { 'openspec/ozea.json': project.replace('tests/Acceptance/', 'tests/New/') };
+  for (const [path, files, more = {}] of [
     [OWN, { 'openspec/changes/archive/2026-11-02-add--demo/proposal.md': 'old\n' }],
+    [OWN, { 'openspec/changes/archive/2026-11-02-add--demo/proposal.md': 'old\n' }, moved],
     ['openspec/web/old-ticket/old.spec.ts', { 'openspec/ozea.json': project }],
   ]) {
     const r = repo({ baseFiles: { ...files, [path]: php() }, beforeLock: { [path]: LOCKED }, include: [OTHER, path] });
-    const base = onMain(r.root, { [path]: php(THEIRS) });
+    const base = onMain(r.root, { [path]: php(THEIRS), ...more });
     merge(r.root);
     assert.equal(at(r.root, path), JOINED);
     assert.deepEqual(codes(verify(r, base)), BOTH, path);
   }
+});
+
+const HELPER = 'tests/Acceptance/Support/Assert.php';
+
+/** Merges a side branch into main and writes `files` only inside that merge commit. */
+function insideMergeOnMain(root, files) {
+  sh(root, 'git', ['checkout', '-q', '-b', 'feature', 'main']);
+  commit(root, 'feature', { 'src/Feature.php': '<?php\n' });
+  sh(root, 'git', ['checkout', '-q', 'main']);
+  commit(root, 'main', { 'src/Main.php': '<?php\n' });
+  const sha = merge(root, 'feature', files);
+  sh(root, 'git', ['checkout', '-q', 'pr']);
+  return sha;
+}
+
+test('a change folder made up by the PR does not turn a helper into a test of another change', () => {
+  const r = repo({ baseFiles: { [HELPER]: php() }, include: [OTHER, HELPER], beforeLock: { [HELPER]: LOCKED, 'openspec/changes/support/x': 'x\n' } });
+  commit(r.root, 'remove the folder', { 'openspec/changes/support/x': null });
+  const base = onMain(r.root, { [HELPER]: php(THEIRS) });
+  merge(r.root);
+  assert.equal(at(r.root, HELPER), JOINED);
+  assert.deepEqual(codes(verify(r, base)), BOTH);
+  assert.deepEqual(codes(scope(r, base)), ['ACCEPTANCE_OUT_OF_SCOPE']);
+});
+
+test('acceptance folders moved by the PR do not turn a helper into a test of another change', () => {
+  const PROJECT = 'openspec/ozea.json';
+  const project = (...dirs) => `${JSON.stringify({ acceptance: dirs.map((dir, i) => ({ name: `s${i}`, dir, runner: 'playwright' })) })}\n`;
+  const path = 'lib/old-ticket/helper.ts';
+  const r = repo({
+    baseFiles: { [PROJECT]: project('tests/Acceptance/{Change}'), [path]: php() },
+    beforeLock: { [PROJECT]: project('tests/Acceptance/{Change}', 'lib/{change}'), [path]: LOCKED },
+    include: [OTHER, path],
+  });
+  const base = onMain(r.root, { [path]: php(THEIRS) });
+  merge(r.root);
+  assert.deepEqual(codes(verify(r, base)), BOTH);
+});
+
+test('any locked file the base changed inside a merge commit cannot be thrown away, nor joined', () => {
+  for (const [path, old, mine, theirs] of [
+    [HELPER, php(), php(), php(THEIRS)],
+    ['openspec/config.yaml', 'schema: spec-driven\n', 'schema: spec-driven\n', 'schema: spec-driven\nrules: {}\n'],
+    ['src/Production.php', php(), LOCKED, php(THEIRS)],
+  ]) {
+    const r = repo({ baseFiles: { [path]: old }, beforeLock: { [path]: mine }, include: [OTHER, path] });
+    const base = insideMergeOnMain(r.root, { [path]: theirs });
+    const before = rev(r.root);
+    merge(r.root, 'main', { [path]: mine });
+    const v = verify(r, base);
+    assert.deepEqual(v.map((x) => [x.code, x.file]), [['LOCKED_HASH_HEAD', path]]);
+    assert.match(v[0].message, /has the locked content at HEAD, but the base changed it after that; only an acceptance test of another change may take/);
+    if (path === HELPER) assert.deepEqual(codes(scope(r, base)), ['ACCEPTANCE_OUT_OF_SCOPE']);
+    sh(r.root, 'git', ['reset', '-q', '--hard', before]);
+    merge(r.root);
+    assert.deepEqual(codes(verify(r, base)), ['LOCKED_HASH_HEAD'], 'the join does not save it');
+  }
+});
+
+test('a locked link the base pointed elsewhere cannot be thrown away', () => {
+  const path = 'tests/Acceptance/OldTicket/LinkTest.php';
+  const link = (root, target) => {
+    rmSync(join(root, path), { force: true });
+    symlinkSync(target, join(root, path));
+  };
+  const { root } = initRepo({ 'openspec/changes/archive/2026-11-01-old-ticket/proposal.md': 'old\n', [OTHER]: php() });
+  sh(root, 'git', ['config', 'core.autocrlf', 'false']);
+  link(root, 'one.php');
+  commit(root, 'link');
+  sh(root, 'git', ['checkout', '-q', '-b', 'pr']);
+  commit(root, 'spec', { ...validFiles(), [OWN]: ACCEPTANCE_TEST });
+  const { lock } = buildLock(fsTree(root), 'add-demo');
+  lock.files[path] = sha256('one.php');
+  commit(root, 'lock', { [`${C}/.spec-lock.json`]: JSON.stringify(lock) });
+  sh(root, 'git', ['checkout', '-q', 'main']);
+  link(root, 'two.php');
+  const base = commit(root, 'other link');
+  sh(root, 'git', ['checkout', '-q', 'pr']);
+  merge(root, 'main', {}, ['-s', 'ours']);
+  assert.deepEqual(codes(verify({ root }, base)), BOTH);
+});
+
+test('what the base changed cannot be thrown away behind two merge bases', () => {
+  for (const path of [OTHER, HELPER]) {
+    const r = repo({ baseFiles: { [HELPER]: php() }, beforeLock: { [HELPER]: LOCKED }, include: [OTHER, HELPER] });
+    const hard = insideMergeOnMain(r.root, { [path]: php(THEIRS) });
+    sh(r.root, 'git', ['checkout', '-q', '-b', 'x', hard]);
+    const x = commit(r.root, 'x', { 'src/X.php': '<?php\n' });
+    sh(r.root, 'git', ['checkout', '-q', '-b', 'y', hard]);
+    const y = commit(r.root, 'y', { 'src/Y.php': '<?php\n' });
+    sh(r.root, 'git', ['checkout', '-q', 'main']);
+    merge(r.root, 'x');
+    const base = merge(r.root, 'y');
+    sh(r.root, 'git', ['checkout', '-q', 'pr']);
+    merge(r.root, x, { [path]: LOCKED });
+    merge(r.root, y, { [path]: LOCKED });
+    assert.equal(mergeBases(r.root, base, 'HEAD').length, 2);
+    const v = verify(r, base);
+    assert.deepEqual(v.map((w) => [w.code, w.file]), [['LOCKED_HASH_HEAD', path]]);
+    assert.match(v[0].message, /HEAD and the base have 2 merge bases/);
+  }
+});
+
+test('a base without common history with the lock: what it has of a locked file cannot be thrown away', () => {
+  const r = repo();
+  sh(r.root, 'git', ['checkout', '-q', '--orphan', 'island']);
+  sh(r.root, 'git', ['rm', '-rq', '--cached', C]);
+  rmSync(join(r.root, C), { recursive: true });
+  const base = commit(r.root, 'island', { [OTHER]: php(THEIRS) });
+  sh(r.root, 'git', ['checkout', '-q', 'pr']);
+  merge(r.root, 'island', {}, ['-s', 'ours', '--allow-unrelated-histories']);
+  const v = verify(r, base);
+  assert.ok(v.some((x) => x.code === 'LOCKED_HASH_HEAD' && x.file === OTHER && /have 0 merge bases/.test(x.message)), JSON.stringify(v));
+});
+
+test('a removal inside a merge commit is seen whatever log.diffMerges says', () => {
+  const r = repo();
+  insideMergeOnMain(r.root, { [OTHER]: null });
+  const base = onMain(r.root, { [OTHER]: php(THEIRS) });
+  merge(r.root, 'main', { [OTHER]: JOINED });
+  for (const value of ['off', 'first-parent', 'separate']) {
+    withGitConfig({ 'log.diffMerges': value }, () => assert.match(verify(r, base).find((x) => x.code === 'LOCKED_HASH_HEAD').message, /removed or moved it/, value));
+  }
+});
+
+test('with two merge bases, a change in either of them counts', () => {
+  for (const changed of ['x', 'y']) {
+    const r = repo();
+    for (const name of ['x', 'y']) {
+      sh(r.root, 'git', ['checkout', '-q', '-b', name, r.base]);
+      commit(r.root, name, { [`src/${name}.php`]: '<?php\n' });
+      if (name !== changed) continue;
+      // Inside a merge commit, so that step 2 does not see it.
+      sh(r.root, 'git', ['checkout', '-q', '-b', 'inner', r.base]);
+      commit(r.root, 'inner', { 'src/Inner.php': '<?php\n' });
+      sh(r.root, 'git', ['checkout', '-q', name]);
+      merge(r.root, 'inner', { [OTHER]: php(THEIRS) });
+    }
+    sh(r.root, 'git', ['checkout', '-q', 'main']);
+    merge(r.root, 'x');
+    const base = merge(r.root, 'y');
+    sh(r.root, 'git', ['checkout', '-q', 'pr']);
+    merge(r.root, 'x', { [OTHER]: LOCKED });
+    merge(r.root, 'y', { [OTHER]: LOCKED });
+    assert.equal(mergeBases(r.root, base, 'HEAD').length, 2);
+    assert.deepEqual(codes(verify(r, base)), ['LOCKED_HASH_HEAD'], changed);
+  }
+});
+
+test('with two common ancestors of the lock, a difference to either of them counts', () => {
+  const { root, base: start } = repo();
+  for (const name of ['x', 'y']) {
+    sh(root, 'git', ['checkout', '-q', '-b', name, start]);
+    commit(root, name, { [`src/${name}.php`]: '<?php\n', ...(name === 'x' ? { [OTHER]: php(THEIRS) } : {}) });
+  }
+  sh(root, 'git', ['checkout', '-q', 'pr']);
+  sh(root, 'git', ['reset', '-q', '--hard', 'HEAD~2']);
+  merge(root, 'x');
+  merge(root, 'y');
+  writeFiles(root, { [OWN]: ACCEPTANCE_TEST, [OTHER]: LOCKED });
+  const { lock } = buildLock(fsTree(root), 'add-demo', [OTHER]);
+  const lockCommit = commit(root, 'lock', { [`${C}/.spec-lock.json`]: `${JSON.stringify(lock, null, 2)}\n` });
+  sh(root, 'git', ['checkout', '-q', 'main']);
+  merge(root, 'x');
+  merge(root, 'y');
+  const base = onMain(root, { 'src/Later.php': '<?php\n' });
+  merge(root);
+  assert.equal(at(root, OTHER), LOCKED);
+  assert.equal(mergeBases(root, lockCommit, base).length, 2);
+  const v = verify({ root }, base);
+  assert.deepEqual(codes(v), ['LOCKED_HASH_HEAD']);
+  assert.match(v[0].message, /have 2 merge bases/);
 });
