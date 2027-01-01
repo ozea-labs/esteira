@@ -2,7 +2,21 @@
 // spec-integrity (OPS-67, AC7). After the lock commit, the change's proposal,
 // delta specs, acceptance tests and the lock itself must not change, except
 // for the identical move that `openspec archive` makes. Optionally checks
-// that the acceptance tests were red at the lock commit. Usage:
+// that the acceptance tests were red at the lock commit.
+//
+// A lock may also cover other files (lock.mjs --include). Only for an acceptance
+// test of another change there is one more exception: the branch merged the base
+// after the lock, and the base had changed the file elsewhere. The file at HEAD
+// must then be exactly the conflict-free join of the locked content and the
+// base, for `git merge-file` and for the real merge alike (lib/base-join.mjs has
+// the whole rule); with that, the commits of the base may touch it, the ones of
+// the PR may not. And no locked file, of any kind, may keep the locked content
+// when the base changed it after the lock: that would throw away what the base
+// did. The test of another change must be the join; any other file is refused.
+//
+// Limits: step 2 does not see what changes inside a merge commit; steps 3 and 4
+// see it only by the content at HEAD. The join is of text, not of meaning. The
+// base is the one the PR names now: the workflow must listen to `edited`. Usage:
 //   node scripts/spec/integrity.mjs --change <name> --base <rev> --head <rev>
 //        [--root .] [--phpunit "<cmd>"] [--prepare "<cmd>"] [--json]
 
@@ -12,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lockHasTests, lockedFiles } from './lock.mjs';
+import { baseJoin, notCleanJoin } from './lib/base-join.mjs';
 import { runAcceptance } from './lib/phpunit.mjs';
 import { CHANGES_DIR, LOCK_FILE, acceptanceSuitesFor, changeFolders, deltaScenarios, git, gitTree, inAcceptanceDir, loadChange, locateChange, sha256 } from './lib/repo.mjs';
 import { UsageError, parseArgs, printViolations, printable, runCli, violation } from './lib/report.mjs';
@@ -124,7 +139,9 @@ function lockedState({ root = '.', base, head, change }) {
     if (content === null || sha256(content) !== hash) out.push(violation('LOCK_HASH_MISMATCH', `${f} does not match its hash at the lock commit ${lockCommit.slice(0, 8)}`, f));
   }
 
-  // 2. Nothing protected changes after the lock commit, except the archive move.
+  // 2. Nothing protected changes after the lock commit, except the archive move
+  // and, in a test of another change, what the base did and HEAD joined cleanly.
+  const join = baseJoin({ root, base, head, change, lockCommit });
   const commits = git(root, ['rev-list', '--reverse', `${lockCommit}..${head}`]).split('\n').filter(Boolean);
   for (const c of commits) {
     const fields = git(root, ['diff-tree', '-r', '-M', '--name-status', '-z', '--no-commit-id', c]).split('\0');
@@ -135,12 +152,17 @@ function lockedState({ root = '.', base, head, change }) {
       if (status === 'R100' && isArchiveMove(from, to, change)) continue;
       const touched = [from, to].filter(Boolean).filter((p) => protectedPath(p, change, extra, suites));
       for (const p of touched) {
-        out.push(violation('LOCKED_PATH_CHANGED', `commit ${c.slice(0, 8)} changes locked path ${p} (${status})`, p));
+        const verdict = join.commitVerdict(c, p);
+        if (verdict.clean) continue;
+        const why = verdict.why ? `; it came from the base, but ${p} at HEAD is not the clean merge with it (${verdict.why})` : '';
+        out.push(violation('LOCKED_PATH_CHANGED', `commit ${c.slice(0, 8)} changes locked path ${p} (${status})${why}`, p));
       }
     }
   }
 
-  // 3. HEAD still has exactly the locked content (at its active or archived path).
+  // 3. HEAD still has exactly the locked content (at its active or archived path),
+  // and the base did not change it; a test of another change that the base changed
+  // must be the clean join of both.
   const atHead = gitTree(root, head);
   const folders = changeFolders(atHead, change);
   if (folders.length > 1) {
@@ -152,7 +174,10 @@ function lockedState({ root = '.', base, head, change }) {
     const path = rel !== null && located?.archived ? `${located.dir}/${rel}` : f;
     const content = atHead.read(path);
     if (content === null) out.push(violation('LOCKED_FILE_MISSING', `${path} is locked but missing at HEAD`, path));
-    else if (sha256(content) !== hash) out.push(violation('LOCKED_HASH_HEAD', `${path} differs from the lock at HEAD`, path));
+    else if (sha256(content) !== hash || join.baseTouched(f)) {
+      const verdict = join.verdict(path);
+      if (!verdict.clean) out.push(violation('LOCKED_HASH_HEAD', `${path} ${notCleanJoin(verdict, sha256(content) === hash, ' at HEAD')}`, path));
+    }
   }
   // The lock itself: step 2 does not see it rewritten inside a merge commit.
   const headLock = `${located?.dir ?? `${CHANGES_DIR}/${change}`}/${LOCK_FILE}`;

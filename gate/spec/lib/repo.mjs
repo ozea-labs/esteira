@@ -1,7 +1,7 @@
 // Reads OpenSpec changes and living specs either from the working tree or
 // from a Git revision, through the same small "tree" interface.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -20,6 +20,22 @@ const ARCHIVED_NAME = /^\d{4}-\d{2}-\d{2}-(.+)$/;
 
 export function git(root, args, options = {}) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
+}
+
+/** Arguments and environment that make git ignore refs/replace and local grafts. */
+const REAL_ARGS = ['-c', 'advice.graftFileDeprecated=false'];
+const realEnv = () => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null' });
+
+/** Git over the objects and the history GitHub delivered. */
+export function realGit(root, args, options = {}) {
+  return git(root, [...REAL_ARGS, ...args], { ...options, env: realEnv() });
+}
+
+/** The same, for a command whose exit code is an answer: { status, stdout }. */
+export function tryRealGit(root, args) {
+  const r = spawnSync('git', [...REAL_ARGS, ...args], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: realEnv() });
+  if (r.error || r.status === null) throw new Error(`cannot run git ${args.join(' ')}: ${r.error?.message ?? r.signal}`);
+  return r;
 }
 
 export function sha256(content) {
