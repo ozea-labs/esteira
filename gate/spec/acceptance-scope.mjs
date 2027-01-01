@@ -6,7 +6,9 @@
 //
 // In that difference a PR may change only:
 //   (a) the folders of its own change, identical at HEAD to the lock commit;
-//   (b) a file of another change listed in the lock, with the locked hash;
+//   (b) a file of another change listed in the lock, with the locked hash, or with
+//       the clean join of the locked content and the base merged after the
+//       lock (lib/base-join.mjs, the same answer integrity.mjs uses);
 //   (c) a file of another change, already in the base, listed in the
 //       reconciliation record of the change (acceptance-reconciliation.json),
 //       with the hash at HEAD:
@@ -26,7 +28,8 @@
 // (stacked PR squashed below, cherry-pick of what the base already has).
 // (b) and (c) cover content, never a removal, a symbolic link or a new mode.
 
-import { ARCHIVE_DIR, CHANGES_DIR, LOCK_FILE, changeOfPath, git, inAcceptanceDir, sha256 } from './lib/repo.mjs';
+import { baseJoin, notCleanJoin } from './lib/base-join.mjs';
+import { ARCHIVE_DIR, CHANGES_DIR, LOCK_FILE, changeOfPath, inAcceptanceDir, realGit, sha256 } from './lib/repo.mjs';
 import { acceptanceSuites, loadProject, suiteDir } from './lib/project.mjs';
 import { UsageError, printable, violation } from './lib/report.mjs';
 
@@ -37,11 +40,6 @@ export const APPROVED = 'approved';
 const REGULAR = /^100(644|755)$/;
 const FULL_SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
 const HASH = /^[0-9a-f]{64}$/;
-
-/** Git that ignores refs/replace: the objects are the ones GitHub delivered. */
-function realGit(root, args, options = {}) {
-  return git(root, args, { ...options, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' } });
-}
 
 /** Every entry of a revision, from the repository root: Map path -> { mode, oid }. */
 function snapshot(root, rev) {
@@ -229,6 +227,8 @@ export function acceptanceScope({ root = '.', base, mergeBase, head, change, loc
   const record = loadReconciliation(atHead, change, { isReconcilable });
   out.push(...record.violations);
 
+  const join = atLock ? baseJoin({ root, base, head, change, lockCommit }) : null;
+
   /** Why the current content of `path` is not allowed, or null. */
   const refusal = (path) => {
     const entry = atHead.entries.get(path);
@@ -237,7 +237,9 @@ export function acceptanceScope({ root = '.', base, mergeBase, head, change, loc
     if (!REGULAR.test(entry.mode)) return `not a regular file (mode ${entry.mode})`;
     const hash = sha256(atHead.read(path));
     if (Object.hasOwn(locked, path)) {
-      return hash === locked[path] && sameEntry(entry, atLock.entries.get(path)) ? null : 'differs from the lock';
+      if (hash === locked[path] && sameEntry(entry, atLock.entries.get(path))) return null;
+      const verdict = join.verdict(path);
+      return verdict.clean ? null : `differs from the lock${notCleanJoin(verdict)}`;
     }
     if (!record.files.has(path)) return `neither in the lock nor in ${record.path}`;
     if (hash !== record.files.get(path)) return `differs from its hash in ${record.path}`;

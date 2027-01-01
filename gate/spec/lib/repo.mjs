@@ -22,6 +22,11 @@ export function git(root, args, options = {}) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
 }
 
+/** Git that ignores refs/replace: the objects are the ones GitHub delivered. */
+export function realGit(root, args, options = {}) {
+  return git(root, args, { ...options, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' } });
+}
+
 export function sha256(content) {
   return createHash('sha256').update(content).digest('hex');
 }
